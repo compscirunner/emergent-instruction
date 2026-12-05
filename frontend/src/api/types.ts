@@ -1,0 +1,161 @@
+// Mirrors backend/app/services/views.py and app/domain/slides.py.
+
+export type Phase =
+  | "LOBBY"
+  | "PRESENTING"
+  | "THINK"
+  | "DIALOGUE"
+  | "REVISE"
+  | "CURATE"
+  | "DISCUSSION_READY"
+  | "DISCUSSION"
+  | "ENDED";
+
+export interface Excerpt {
+  label: string;
+  text: string;
+  revised?: boolean;
+}
+
+interface SlideBase {
+  title: string;
+  note?: string;
+}
+
+export type SlideContent =
+  | (SlideBase & { type: "anchor"; body?: string })
+  | (SlideBase & { type: "question"; prompt: string })
+  | (SlideBase & { type: "quote"; prompt?: string; excerpts: Excerpt[] })
+  | (SlideBase & { type: "contrast"; prompt: string; excerpts: Excerpt[] })
+  | (SlideBase & { type: "misconception"; statement: string; prompt: string })
+  | (SlideBase & { type: "bridge"; body: string })
+  | (SlideBase & { type: "experiment"; body: string })
+  | (SlideBase & {
+      type: "exploration";
+      question: string;
+      evidence?: string[];
+      uncertainties?: string[];
+      steps?: string[];
+    })
+  | (SlideBase & { type: "summary"; points: string[] });
+
+export interface RoomCommon {
+  id: string;
+  code: string;
+  title: string;
+  phase: Phase;
+  phase_prompt: string | null;
+  revision: number;
+  paused: boolean;
+  remaining_seconds: number | null;
+  round_id: string | null;
+  node: { id: string; title: string; type: string; question: string | null };
+}
+
+export interface PublicSlide {
+  id: string;
+  content: SlideContent;
+}
+
+export interface PresenterSlide extends PublicSlide {
+  presenter_notes: string | null;
+  provenance: string;
+  source_count: number;
+  index: number | null;
+  total: number | null;
+}
+
+export interface Progress {
+  joined: number;
+  connected: number;
+  eligible: number;
+  submitted: number;
+  abstained: number;
+  dialogue_done: number;
+  revised: number;
+  ai_opt_out: number;
+}
+
+export interface InstructorSnapshot {
+  role: "instructor";
+  room: RoomCommon;
+  ai: { enabled: boolean; provider: string };
+  slide: PresenterSlide | null;
+  next_slide: PresenterSlide | null;
+  candidates: PresenterSlide[];
+  cue: string | null;
+  progress: Progress;
+  help: { participant_id: string; alias: string; since: number }[];
+  objectives: { id: string; description: string; required: boolean; covered: boolean }[];
+  next_nodes: { id: string; title: string; type: string; recommended: boolean }[];
+  all_nodes: { id: string; title: string; type: string }[];
+  open_questions: string[];
+  degraded: string | null;
+  usage: { tokens_used: number; budget: number };
+}
+
+export interface DialogueTurn {
+  role: "student" | "tutor" | "system";
+  text: string;
+  mode: string | null;
+}
+
+export type AnswerStatus = "draft" | "submitted" | "abstained";
+
+export interface ParticipantRound {
+  id: string;
+  eligible: boolean;
+  question: string | null;
+  initial: { text: string; status: AnswerStatus } | null;
+  revised: { text: string; status: AnswerStatus; unchanged: boolean } | null;
+  dialogue: DialogueTurn[];
+  dialogue_done: boolean;
+  tutor_turns_left: number;
+  tutor_available: boolean;
+  reflection_prompts: string[];
+}
+
+export interface ParticipantSnapshot {
+  role: "participant";
+  room: RoomCommon;
+  me: {
+    id: string;
+    alias: string;
+    ai_consent: boolean;
+    share_consent: boolean;
+    help_requested: boolean;
+  };
+  slide: PublicSlide | null;
+  round: ParticipantRound | null;
+}
+
+export interface ProjectionSnapshot {
+  role: "projection";
+  room: RoomCommon;
+  slide: PublicSlide | null;
+  counts: { joined: number; eligible: number; submitted: number; revised: number };
+}
+
+export type Snapshot = InstructorSnapshot | ParticipantSnapshot | ProjectionSnapshot;
+
+export interface ServerInfo {
+  ai_enabled: boolean;
+  provider: "fake" | "openai" | "none";
+  ai_data_notice: string;
+  instructor_key_required: boolean;
+  retention_days: number;
+}
+
+export type CommandType =
+  | "start"
+  | "launch"
+  | "pause"
+  | "resume"
+  | "extend"
+  | "advance"
+  | "skip_ai"
+  | "next_slide"
+  | "prev_slide"
+  | "goto_node"
+  | "end"
+  | "dismiss_help";

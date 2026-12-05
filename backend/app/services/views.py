@@ -1,0 +1,254 @@
+"""Role-filtered read models. Each role gets exactly what it may see, built server-side.
+
+Projection: public slide content, phase prompt, timer, aggregate counts. Nothing else.
+Participant: their own answers and dialogue only.
+Instructor: orchestration state; no raw private dialogue.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.db.models import (
+    DialogueTurn,
+    OpenQuestion,
+    Participant,
+    Response,
+    Room,
+    Round,
+    Slide,
+)
+from app.domain.phases import PHASE_PROMPTS, SLIDE_PHASES, Phase
+from app.services.engine import REFLECTION_PROMPTS, Engine
+
+
+def _remaining(room: Room, now: float) -> float | None:
+    if room.paused:
+        return room.pause_remaining
+    if room.deadline is not None:
+        return max(0.0, room.deadline - now)
+    return None
+
+
+def _room_common(engine: Engine, room: Room) -> dict[str, Any]:
+    lesson = engine.lesson(room)
+    node = lesson.node(room.node_id)
+    phase = Phase(room.phase)
+    return {
+        "id": room.id,
+        "code": room.code,
+        "title": lesson.title,
+        "phase": phase.value,
+        "phase_prompt": PHASE_PROMPTS.get(phase),
+        "revision": room.revision,
+        "paused": room.paused,
+        "remaining_seconds": _remaining(room, engine.clock()),
+        "round_id": room.round_id,
+        "node": {
+            "id": node.id,
+            "title": node.title,
+            "type": node.type,
+            "question": node.question,
+        },
+    }
+
+
+def _public_slide(s: Session, room: Room) -> dict[str, Any] | None:
+    if Phase(room.phase) not in SLIDE_PHASES or room.current_slide_id is None:
+        return None
+    sl = s.get(Slide, room.current_slide_id)
+    if sl is None:
+        return None
+    return {"id": sl.id, "content": json.loads(sl.content_json)}
+
+
+def _presenter_slide(sl: Slide | None, index: int | None = None, total: int | None = None):
+    if sl is None:
+        return None
+    return {
+        "id": sl.id,
+        "content": json.loads(sl.content_json),
+        "presenter_notes": sl.presenter_notes,
+        "provenance": sl.provenance,
+        "source_count": len(json.loads(sl.source_ids_json)),
+        "index": index,
+        "total": total,
+    }
+
+
+def _progress(s: Session, engine: Engine, room: Room) -> dict[str, Any]:
+    joined = (
+        s.scalar(
+            select(func.count())
+            .select_from(Participant)
+            .where(Participant.room_id == room.id, Participant.withdrawn.is_(False))
+        )
+        or 0
+    )
+    out: dict[str, Any] = {
+        "joined": joined,
+        "connected": engine.hub.count(room.id, "participant"),
+        "eligible": 0,
+        "submitted": 0,
+        "abstained": 0,
+        "dialogue_done": 0,
+        "revised": 0,
+        "ai_opt_out": 0,
+    }
+    if room.round_id:
+        rnd = s.get(Round, room.round_id)
+        assert rnd is not None
+        eligible = json.loads(rnd.eligible_json)
+        rs = list(s.scalars(select(Response).where(Response.round_id == rnd.id)))
+        out["eligible"] = len(eligible)
+        out["submitted"] = sum(r.initial_status == "submitted" for r in rs)
+        out["abstained"] = sum(r.initial_status == "abstained" for r in rs)
+        out["dialogue_done"] = sum(r.dialogue_done for r in rs)
+        out["revised"] = sum(r.revised_status != "draft" for r in rs)
+        out["ai_opt_out"] = (
+            s.scalar(
+                select(func.count())
+                .select_from(Participant)
+                .where(Participant.id.in_(eligible), Participant.ai_consent.is_(False))
+            )
+            or 0
+        )
+    return out
+
+
+def instructor_view(s: Session, engine: Engine, room: Room) -> dict[str, Any]:
+    lesson = engine.lesson(room)
+    node = lesson.node(room.node_id)
+    deck = engine._deck(s, room.id)
+    cands = engine._deck(s, room.id, "candidate")
+    idx = next((i for i, d in enumerate(deck) if d.id == room.current_slide_id), None)
+    current = deck[idx] if idx is not None else None
+    phase = Phase(room.phase)
+    nxt = None
+    if phase == Phase.DISCUSSION_READY and cands:
+        nxt = _presenter_slide(cands[0])  # what "Start discussion" will put on screen
+    elif phase in (Phase.PRESENTING, Phase.DISCUSSION) and idx is not None and idx + 1 < len(deck):
+        nxt = _presenter_slide(deck[idx + 1], idx + 1, len(deck))
+    covered = engine._covered(s, room.id)
+    help_rows = s.scalars(
+        select(Participant)
+        .where(Participant.room_id == room.id, Participant.help_requested_at.is_not(None))
+        .order_by(Participant.help_requested_at)
+    )
+    questions = s.scalars(
+        select(OpenQuestion.text).where(OpenQuestion.room_id == room.id).order_by(OpenQuestion.id)
+    )
+    return {
+        "role": "instructor",
+        "room": _room_common(engine, room),
+        "ai": {
+            "enabled": engine.ai_enabled,
+            "provider": engine.provider.name if engine.provider else "none",
+        },
+        "slide": _presenter_slide(current, idx, len(deck)),
+        "next_slide": nxt,
+        "candidates": [_presenter_slide(c) for c in cands],
+        "cue": room.presenter_cue or (current.presenter_notes if current is not None else None),
+        "progress": _progress(s, engine, room),
+        "help": [
+            {"participant_id": p.id, "alias": p.alias, "since": p.help_requested_at}
+            for p in help_rows
+        ],
+        "objectives": [
+            {
+                "id": o.id,
+                "description": o.description,
+                "required": o.required,
+                "covered": o.id in covered,
+            }
+            for o in lesson.objectives
+        ],
+        "next_nodes": [
+            {
+                "id": n.id,
+                "title": n.title,
+                "type": n.type,
+                "recommended": n.id == room.recommended_node_id,
+            }
+            for n in (lesson.node(i) for i in node.next)
+        ],
+        "all_nodes": [{"id": n.id, "title": n.title, "type": n.type} for n in lesson.nodes],
+        "open_questions": list(questions),
+        "degraded": room.degraded,
+        "usage": {"tokens_used": room.tokens_used, "budget": engine.settings.room_token_budget},
+    }
+
+
+def participant_view(s: Session, engine: Engine, room: Room, pid: str) -> dict[str, Any]:
+    p = s.get(Participant, pid)
+    assert p is not None
+    lesson = engine.lesson(room)
+    node = lesson.node(room.node_id)
+    rnd_view = None
+    if room.round_id:
+        rnd = s.get(Round, room.round_id)
+        assert rnd is not None
+        eligible = pid in json.loads(rnd.eligible_json)
+        r = s.scalar(
+            select(Response).where(Response.round_id == rnd.id, Response.participant_id == pid)
+        )
+        turns = list(
+            s.scalars(
+                select(DialogueTurn)
+                .where(DialogueTurn.round_id == rnd.id, DialogueTurn.participant_id == pid)
+                .order_by(DialogueTurn.id)
+            )
+        )
+        used = sum(t.role == "tutor" for t in turns)
+        rnd_view = {
+            "id": rnd.id,
+            "eligible": eligible,
+            "question": node.question,
+            "initial": {"text": r.initial_text, "status": r.initial_status} if r else None,
+            "revised": (
+                {
+                    "text": r.revised_text,
+                    "status": r.revised_status,
+                    "unchanged": r.revised_unchanged,
+                }
+                if r
+                else None
+            ),
+            "dialogue": [{"role": t.role, "text": t.text, "mode": t.mode} for t in turns],
+            "dialogue_done": bool(r and r.dialogue_done),
+            "tutor_turns_left": max(0, lesson.policy.max_tutor_turns - used),
+            "tutor_available": engine.ai_enabled and p.ai_consent,
+            "reflection_prompts": REFLECTION_PROMPTS if not p.ai_consent else [],
+        }
+    return {
+        "role": "participant",
+        "room": _room_common(engine, room),
+        "me": {
+            "id": p.id,
+            "alias": p.alias,
+            "ai_consent": p.ai_consent,
+            "share_consent": p.share_consent,
+            "help_requested": p.help_requested_at is not None,
+        },
+        "slide": _public_slide(s, room),
+        "round": rnd_view,
+    }
+
+
+def projection_view(s: Session, engine: Engine, room: Room) -> dict[str, Any]:
+    prog = _progress(s, engine, room)
+    return {
+        "role": "projection",
+        "room": _room_common(engine, room),
+        "slide": _public_slide(s, room),
+        "counts": {
+            "joined": prog["joined"],
+            "eligible": prog["eligible"],
+            "submitted": prog["submitted"] + prog["abstained"],
+            "revised": prog["revised"],
+        },
+    }

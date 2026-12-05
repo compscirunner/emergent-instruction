@@ -1,0 +1,119 @@
+import type { CommandType, ServerInfo, Snapshot } from "./types";
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    public code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+async function request<T>(
+  method: string,
+  path: string,
+  opts: { token?: string; body?: unknown } = {},
+): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
+  if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method,
+      headers,
+      body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+    });
+  } catch {
+    throw new ApiError(0, "network", "Can't reach the classroom server. Retrying…");
+  }
+  if (res.status === 204) return undefined as T;
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = data?.error;
+    const msg =
+      err?.message ??
+      (Array.isArray(data?.detail) ? data.detail[0]?.msg : undefined) ??
+      `Request failed (${res.status})`;
+    throw new ApiError(res.status, err?.code ?? "error", msg);
+  }
+  return data as T;
+}
+
+export function newId(): string {
+  return crypto.randomUUID().replace(/-/g, "");
+}
+
+export interface CreatedRoom {
+  room_id: string;
+  code: string;
+  instructor_token: string;
+  projection_key: string;
+}
+
+export interface Joined {
+  room_id: string;
+  participant_id: string;
+  token: string;
+}
+
+export type ParticipantAction =
+  | "draft_initial"
+  | "submit_initial"
+  | "abstain_initial"
+  | "done"
+  | "draft_revised"
+  | "submit_revised"
+  | "unchanged_revised"
+  | "abstain_revised";
+
+export const api = {
+  info: () => request<ServerInfo>("GET", "/api/info"),
+  lessons: () => request<{ key: string; id: string; title: string }[]>("GET", "/api/lessons"),
+  importLesson: (yaml: string, instructorKey?: string) =>
+    request<{ key: string; title: string }>("POST", "/api/lessons/import", {
+      body: { yaml, instructor_key: instructorKey || null },
+    }),
+  createRoom: (lessonKey: string, instructorKey?: string) =>
+    request<CreatedRoom>("POST", "/api/rooms", {
+      body: { lesson_key: lessonKey, instructor_key: instructorKey || null },
+    }),
+  join: (code: string, alias: string, aiConsent: boolean, shareConsent: boolean) =>
+    request<Joined>("POST", "/api/join", {
+      body: { code, alias, ai_consent: aiConsent, share_consent: shareConsent },
+    }),
+  snapshot: <T extends Snapshot>(roomId: string, token: string) =>
+    request<T>("GET", `/api/rooms/${roomId}/snapshot`, { token }),
+  command: (
+    roomId: string,
+    token: string,
+    type: CommandType,
+    args: Record<string, unknown> = {},
+    expectedRevision?: number,
+  ) =>
+    request<{ revision: number }>("POST", `/api/rooms/${roomId}/commands`, {
+      token,
+      body: { type, args, idempotency_key: newId(), expected_revision: expectedRevision ?? null },
+    }),
+  act: (roomId: string, token: string, action: ParticipantAction, roundId: string, text = "") =>
+    request<void>("POST", `/api/rooms/${roomId}/me/act/${action}`, {
+      token,
+      body: { round_id: roundId, text },
+    }),
+  dialogue: (roomId: string, token: string, roundId: string, requestId: string, message: string) =>
+    request<{ role: string; text: string; mode: string | null }>(
+      "POST",
+      `/api/rooms/${roomId}/me/dialogue`,
+      { token, body: { round_id: roundId, request_id: requestId, message } },
+    ),
+  help: (roomId: string, token: string, on: boolean) =>
+    request<void>("POST", `/api/rooms/${roomId}/me/help`, { token, body: { on } }),
+  consent: (roomId: string, token: string, ai: boolean, share: boolean) =>
+    request<void>("POST", `/api/rooms/${roomId}/me/consent`, {
+      token,
+      body: { ai_consent: ai, share_consent: share },
+    }),
+  exportRoom: (roomId: string, token: string) =>
+    request<unknown>("GET", `/api/rooms/${roomId}/export`, { token }),
+};

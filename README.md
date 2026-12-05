@@ -6,18 +6,57 @@ The instructor leads the investigation rather than serving as an oracle. They po
 
 The first deployment will be a free adult robotics course at a public library. The software itself is subject-agnostic and works in person, online or hybrid.
 
-> **Status:** specification stage. No code yet. See the [MVP engineering specification](docs/emergent-instruction-mvp.md).
+> **Status:** a working MVP vertical slice. A full inquiry round runs end to end across the three browser views, using either the offline fake provider or any OpenAI-compatible endpoint. Not yet used with a real class. See the [spec](docs/emergent-instruction-mvp.md) and the [decision log](docs/decisions.md).
 
-## Core principles
+## Quick start
 
-- **Human first:** students answer independently before any AI assistance, and their original reasoning is preserved.
-- **AI second:** individualized Socratic questioning and scaffolding, never ghostwritten answers.
-- **Humans together:** anonymous, evidence-grounded student contributions drive shared discussion.
-- **Emergent routes:** instructors prepare objectives and intellectual terrain, not a rigid deck.
-- **Open uncertainty:** evidence, hypotheses and unresolved questions are kept distinct.
-- **Low instructor overhead:** no live chat monitoring and no dashboard babysitting.
-- **Free and BYOK:** the instructor funds inference with their own key. Students never need an API account.
-- **Works without AI:** every phase degrades gracefully to a manual or deterministic fallback.
+Docker (no API key needed; uses the offline demo helper):
+
+```bash
+docker compose up --build
+# open http://localhost:8000
+```
+
+Local development:
+
+```bash
+# backend (Python 3.12+, uv)
+cd backend && uv sync && uv run uvicorn app.main:factory --factory --reload --port 8000
+
+# frontend (Node 22+), in another terminal; proxies /api and /ws to :8000
+cd frontend && npm install && npm run dev
+# open http://localhost:5173
+```
+
+Then:
+1. On the home page, choose **Teach → Create room**. You land on the presenter view.
+2. Click **Open projection** and put that window on the projector.
+3. Students open `/join`, type the code, and pick their AI and sharing preferences.
+4. **Start lesson → Launch inquiry**, then leave the computer alone until the discussion is ready.
+
+No class handy? Fill the room with simulated students:
+
+```bash
+uv run --project backend python scripts/simulate.py --code ABC234 --students 12
+# or a fully headless round with an automated instructor (load test)
+uv run --project backend python scripts/simulate.py --drive --students 50
+```
+
+## Using a real model (bring your own key)
+
+Copy `.env.example` to `.env` and set:
+
+```bash
+EI_PROVIDER=openai
+EI_AI_BASE_URL=https://openrouter.ai/api/v1   # or a LiteLLM / vLLM / llama.cpp / Ollama /v1 endpoint
+EI_AI_API_KEY=sk-...
+EI_TUTOR_MODEL=...
+EI_CURATOR_MODEL=...
+EI_AI_DATA_NOTICE="Answers are sent to <provider> to generate questions; <their retention policy>."
+EI_INSTRUCTOR_KEY=...   # recommended for any non-local deployment
+```
+
+The key stays on the server. Students never need an account. Cost is bounded by turn limits, a per-room token budget, a concurrency cap and timeouts. If the provider fails, the class carries on with deterministic fallbacks.
 
 ## How a round works
 
@@ -25,29 +64,52 @@ The first deployment will be a free adult robotics course at a public library. T
 LOBBY → PRESENTING → THINK → DIALOGUE → REVISE → CURATE → DISCUSSION_READY → DISCUSSION → PRESENTING … → ENDED
 ```
 
-1. The teacher projects a slide and launches an inquiry with one action.
-2. Students answer independently (THINK), then each gets a private exchange with an adaptive AI tutor (DIALOGUE). After that they write a revised answer in a separate field (REVISE).
-3. A curator turns the real anonymous responses into contrast, misconception and bridge slides (CURATE).
-4. The teacher gets a quiet signal when discussion is ready and decides when to advance.
+| Phase | Students | Instructor / projector |
+|---|---|---|
+| **THINK** | Answer alone; drafts autosave. The tutor is unreachable. | Question and timer, plus an "N/M answered" count |
+| **DIALOGUE** | Private Socratic questions about *their own* answer, or reflection prompts if they opted out of AI | Progress bars; help requests queue quietly |
+| **REVISE** | Revised answer in a separate field. The original is never overwritten. | — |
+| **CURATE** | Wait | The curator builds 1–3 slides from real anonymous excerpts (30 s cap, deterministic fallback) |
+| **DISCUSSION_READY** | — | Quiet "ready" signal and a private preview. Nothing changes on screen until the instructor clicks **Start discussion**. |
 
-## Planned stack (defaults, adjustable)
+The instructor can pause, extend, advance, skip the AI, swap in simple slides, choose the next lesson node, or end at any time. None of that needs the AI.
 
-- **Frontend:** React, TypeScript and Vite.
-- **Backend:** FastAPI, Pydantic and SQLite (WAL) with SQLAlchemy and Alembic.
-- **Transport:** REST for commands, WebSocket for room events.
-- **Inference:** an OpenAI-compatible provider adapter, plus a deterministic fake provider for tests and demos.
-- **Deployment and tests:** Docker Compose, with pytest, Vitest and Playwright.
+## Lessons
+
+Lessons are small YAML graphs. See [`lessons/robotics-feedback.yaml`](lessons/robotics-feedback.yaml). Files in `lessons/` load at startup, and more can be posted to `POST /api/lessons/import`. On import the graph is checked:
+- every link points to a node that exists
+- there are no cycles
+- every required objective is reachable from the start node
+- durations fall within allowed ranges
+
+Lessons contain no executable content.
+
+## Repository layout
+
+```
+backend/app/{api,domain,services,providers,db}/   FastAPI app, state engine, providers
+backend/tests/                                    pytest: lifecycle, privacy, failures, load
+frontend/src/{routes,components,slides,session,api}/  React views: home, join, student, presenter, projection
+lessons/                                          lesson fixtures
+scripts/simulate.py                               simulated students / load test
+docs/                                             spec + architecture decisions
+```
+
+## Checks
+
+```bash
+cd backend && uv run ruff check app tests && uv run mypy app && uv run pytest
+cd frontend && npm run typecheck && npm test && npm run build
+```
 
 ## Milestones
 
-- [ ] **Foundation:** repo, CI, Compose, migrations, fake provider, and a keyless demo.
-- [ ] **Live classroom:** instructor, student and projection views, the state machine, and reconnect.
-- [ ] **Tutor:** the provider interface, BYOK, a bounded dialogue, opt-out, and cost caps.
-- [ ] **Emergent slides:** the curator, validated slide schema, anonymized excerpts, and fallback.
-- [ ] **Adaptive curriculum:** the YAML lesson graph, branches, objective progress, and the exploration backlog.
-- [ ] **Pilot hardening:** a 50-client load test, failure tests, accessibility, retention, and deployment docs.
-
-Full requirements and acceptance criteria are in [docs/emergent-instruction-mvp.md](docs/emergent-instruction-mvp.md).
+- [x] **Foundation:** repo, CI, Compose, migrations, fake provider, and a keyless demo.
+- [x] **Live classroom:** instructor, student and projection views, the state machine, and reconnect.
+- [x] **Tutor:** the provider interface, BYOK, a bounded dialogue, opt-out, and cost caps.
+- [x] **Emergent slides:** the curator, validated slide schema, anonymized excerpts, and fallback.
+- [~] **Adaptive curriculum:** done: the YAML graph, branch recommendations, objective coverage, the open-question backlog. Still to do: exploration time budgets.
+- [~] **Pilot hardening:** done: the 50-client simulation, failure tests, retention, export and delete. Still to do: Playwright e2e, an accessibility audit, and deployment docs for TLS and library Wi-Fi.
 
 ## License
 

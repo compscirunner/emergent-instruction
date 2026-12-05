@@ -1,0 +1,325 @@
+import { useState } from "react";
+import { Link, useParams } from "react-router";
+import { api, ApiError } from "../api/client";
+import type { CommandType, InstructorSnapshot } from "../api/types";
+import { ErrorNote, Meter, PhaseBadge, Timer } from "../components/common";
+import { SlideView } from "../slides/Slide";
+import { loadInstructor, projectionUrl } from "../session/storage";
+import { useRoom } from "../session/useRoom";
+
+function provenanceLabel(p: string): string {
+  if (p === "prepared") return "Prepared";
+  if (p === "fallback") return "Simple (no AI)";
+  if (p.startsWith("curator:")) return "Generated from responses";
+  return p;
+}
+
+export function Presenter() {
+  const { roomId = "" } = useParams();
+  const session = loadInstructor(roomId);
+  const { snapshot: s, receivedAt, error, connected, refresh } = useRoom<InstructorSnapshot>(
+    roomId,
+    session?.token ?? null,
+  );
+  const [busy, setBusy] = useState(false);
+  const [cmdError, setCmdError] = useState<ApiError | null>(null);
+  const [confirmEnd, setConfirmEnd] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  if (!session) {
+    return (
+      <main className="narrow">
+        <h1>Not your room</h1>
+        <p>
+          This browser doesn't hold the instructor key for this room. <Link to="/">Create a room</Link>
+        </p>
+      </main>
+    );
+  }
+  if (!s) {
+    return (
+      <main className="narrow">
+        <p className="muted">{error ? error.message : "Connecting…"}</p>
+      </main>
+    );
+  }
+
+  const run = async (type: CommandType, args: Record<string, unknown> = {}) => {
+    setBusy(true);
+    setCmdError(null);
+    try {
+      await api.command(roomId, session.token, type, args, s.room.revision);
+      await refresh();
+    } catch (e) {
+      const err = e as ApiError;
+      if (err.code === "stale_revision") await refresh(); // someone/something moved first
+      setCmdError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const phase = s.room.phase;
+  const p = s.progress;
+  const timed = ["THINK", "DIALOGUE", "REVISE", "CURATE"].includes(phase);
+  const slidePhase = ["PRESENTING", "DISCUSSION_READY", "DISCUSSION"].includes(phase);
+  const projUrl = projectionUrl(roomId, session.projectionKey);
+  const uncovered = s.objectives.filter((o) => o.required && !o.covered);
+
+  return (
+    <main className="presenter">
+      <header className="bar">
+        <span className="brand">{s.room.title}</span>
+        <PhaseBadge phase={phase} />
+        <span className="code-chip" title="Join code">
+          Code <strong>{s.room.code}</strong>
+        </span>
+        <span className="spacer" />
+        {timed ? <Timer remaining={s.room.remaining_seconds} receivedAt={receivedAt} paused={s.room.paused} /> : null}
+        <span className={`dot ${connected ? "on" : "off"}`} title={connected ? "Live" : "Reconnecting"} />
+      </header>
+
+      <div className="presenter-grid">
+        <section className="stage" aria-label="Current slide">
+          <div className="stage-head">
+            <span className="muted small">
+              {slidePhase && s.slide
+                ? `On screen · ${provenanceLabel(s.slide.provenance)}${
+                    s.slide.index !== null ? ` · ${s.slide.index + 1}/${s.slide.total}` : ""
+                  }`
+                : "On screen"}
+            </span>
+          </div>
+          {slidePhase && s.slide ? (
+            <SlideView content={s.slide.content} />
+          ) : (
+            <div className="slide phase-card">
+              <p className="slide-kind">{s.room.phase_prompt}</p>
+              <h2 className="slide-title">{phase === "LOBBY" ? `Join with code ${s.room.code}` : s.room.node.question}</h2>
+            </div>
+          )}
+
+          <div className="controls" role="toolbar" aria-label="Session controls">
+            {phase === "LOBBY" ? (
+              <button className="primary big" disabled={busy} onClick={() => void run("start")}>
+                Start lesson
+              </button>
+            ) : null}
+            {slidePhase ? (
+              <>
+                <button disabled={busy || !s.slide || s.slide.index === 0} onClick={() => void run("prev_slide")}>
+                  ◀ Back
+                </button>
+                <button
+                  disabled={busy || !s.slide || s.slide.index === null || s.slide.index + 1 >= (s.slide.total ?? 0)}
+                  onClick={() => void run("next_slide")}
+                >
+                  Next ▶
+                </button>
+              </>
+            ) : null}
+            {phase === "PRESENTING" && s.room.node.type === "inquiry" ? (
+              <button className="primary big" disabled={busy} onClick={() => void run("launch")}>
+                Launch inquiry
+              </button>
+            ) : null}
+            {phase === "DISCUSSION_READY" ? (
+              <button className="primary big ready" disabled={busy} onClick={() => void run("advance")}>
+                Start discussion ({s.candidates.length} slide{s.candidates.length === 1 ? "" : "s"})
+              </button>
+            ) : null}
+            {timed ? (
+              <>
+                {s.room.paused ? (
+                  <button className="primary" disabled={busy} onClick={() => void run("resume")}>
+                    Resume
+                  </button>
+                ) : phase !== "CURATE" ? (
+                  <button disabled={busy} onClick={() => void run("pause")}>
+                    Pause
+                  </button>
+                ) : null}
+                {phase !== "CURATE" ? (
+                  <button disabled={busy} onClick={() => void run("extend", { seconds: 60 })}>
+                    +1 min
+                  </button>
+                ) : null}
+                <button disabled={busy} onClick={() => void run("advance")}>
+                  {phase === "CURATE" ? "Use simple slides now" : "Next phase ▶"}
+                </button>
+                {phase === "THINK" || phase === "DIALOGUE" ? (
+                  <button disabled={busy} onClick={() => void run("skip_ai")} title="Go straight to revision">
+                    Skip AI dialogue
+                  </button>
+                ) : null}
+              </>
+            ) : null}
+            {phase === "DISCUSSION_READY" && s.candidates[0]?.provenance !== "fallback" ? (
+              <button disabled={busy} onClick={() => void run("skip_ai")}>
+                Use simple slides instead
+              </button>
+            ) : null}
+            <span className="spacer" />
+            {phase !== "ENDED" ? (
+              confirmEnd ? (
+                <>
+                  <button className="danger" onClick={() => void run("end").then(() => setConfirmEnd(false))}>
+                    Confirm end
+                  </button>
+                  <button onClick={() => setConfirmEnd(false)}>Cancel</button>
+                </>
+              ) : (
+                <button className="ghost" onClick={() => setConfirmEnd(true)}>
+                  End session
+                </button>
+              )
+            ) : null}
+          </div>
+          <ErrorNote error={cmdError} />
+
+          {(phase === "PRESENTING" || phase === "DISCUSSION") && s.next_nodes.length ? (
+            <div className="next-nodes">
+              <h3>Where next?</h3>
+              <div className="row wrap">
+                {s.next_nodes.map((n) => (
+                  <button
+                    key={n.id}
+                    className={n.recommended ? "primary" : ""}
+                    disabled={busy}
+                    onClick={() => void run("goto_node", { node_id: n.id })}
+                  >
+                    {n.title}
+                    {n.recommended ? " (suggested)" : ""}
+                    <span className="node-type">{n.type}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+          {(phase === "PRESENTING" || phase === "DISCUSSION") && !s.next_nodes.length ? (
+            <p className="muted">
+              End of this path.{" "}
+              {uncovered.length
+                ? `Not yet covered: ${uncovered.map((o) => o.description).join("; ")}`
+                : "All required objectives have been presented."}
+            </p>
+          ) : null}
+        </section>
+
+        <aside className="side">
+          {s.degraded ? (
+            <p className="banner warn" role="status">
+              {s.degraded}
+            </p>
+          ) : null}
+
+          {s.cue ? (
+            <section className="side-card cue">
+              <h3>Cue</h3>
+              <p>{s.cue}</p>
+            </section>
+          ) : null}
+
+          <section className="side-card">
+            <h3>{phase === "DISCUSSION_READY" ? "Ready to show" : "Up next (only you see this)"}</h3>
+            {s.next_slide ? (
+              <>
+                <SlideView content={s.next_slide.content} size="thumb" />
+                {s.next_slide.presenter_notes ? <p className="notes">{s.next_slide.presenter_notes}</p> : null}
+                <p className="muted small">{provenanceLabel(s.next_slide.provenance)}</p>
+              </>
+            ) : phase === "CURATE" ? (
+              <p className="muted">Preparing slides from the room's answers…</p>
+            ) : timed ? (
+              <p className="muted">Discussion slides will be built from the room's answers.</p>
+            ) : (
+              <p className="muted">Nothing queued.</p>
+            )}
+          </section>
+
+          {s.room.round_id && !["PRESENTING", "LOBBY"].includes(phase) ? (
+            <section className="side-card">
+              <h3>Room</h3>
+              <Meter label="Answered" value={p.submitted + p.abstained} total={p.eligible} />
+              {s.ai.enabled ? <Meter label="Done exploring" value={p.dialogue_done} total={p.eligible} /> : null}
+              <Meter label="Revised" value={p.revised} total={p.eligible} />
+              <p className="muted small">
+                {p.joined} joined · {p.connected} connected
+                {p.ai_opt_out ? ` · ${p.ai_opt_out} without AI` : ""}
+              </p>
+            </section>
+          ) : (
+            <section className="side-card">
+              <h3>Room</h3>
+              <p>
+                <strong>{p.joined}</strong> joined · {p.connected} connected
+              </p>
+            </section>
+          )}
+
+          {s.help.length ? (
+            <section className="side-card help-queue">
+              <h3>Help requests</h3>
+              <ul>
+                {s.help.map((h) => (
+                  <li key={h.participant_id}>
+                    {h.alias}
+                    <button className="ghost small" onClick={() => void run("dismiss_help", { participant_id: h.participant_id })}>
+                      Done
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+
+          <section className="side-card">
+            <h3>Objectives</h3>
+            <ul className="objectives">
+              {s.objectives.map((o) => (
+                <li key={o.id} className={o.covered ? "covered" : ""}>
+                  <span aria-hidden>{o.covered ? "✓" : "○"}</span> {o.description}
+                  {o.required ? <span className="req">required</span> : null}
+                  <span className="sr-only">{o.covered ? "presented" : "not yet presented"}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+
+          {s.open_questions.length ? (
+            <section className="side-card">
+              <h3>Open questions</h3>
+              <ul>
+                {s.open_questions.map((q, i) => (
+                  <li key={i}>{q}</li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+
+          <section className="side-card">
+            <h3>Projector</h3>
+            <div className="row wrap">
+              <a className="button" href={projUrl} target="_blank" rel="noopener">
+                Open projection
+              </a>
+              <button
+                onClick={() =>
+                  void navigator.clipboard?.writeText(projUrl).then(() => {
+                    setCopied(true);
+                    window.setTimeout(() => setCopied(false), 1500);
+                  })
+                }
+              >
+                {copied ? "Copied" : "Copy link"}
+              </button>
+            </div>
+            <p className="muted small">
+              AI: {s.ai.provider} · tokens {s.usage.tokens_used.toLocaleString()} / {s.usage.budget.toLocaleString()}
+            </p>
+          </section>
+        </aside>
+      </div>
+    </main>
+  );
+}

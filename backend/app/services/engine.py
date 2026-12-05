@@ -1,0 +1,1107 @@
+"""Deterministic room engine. It is the only code that changes room state.
+
+* Every mutation runs under a per-room asyncio lock inside one DB transaction.
+* Instructor commands are fenced by `expected_revision` (409 when stale) and are
+  idempotent per `idempotency_key`.
+* AI output is advisory: tutor replies are stored as dialogue, curator output becomes
+  *candidate* slides that only reach the projection on an explicit instructor advance.
+* Late or stale AI results (phase moved on, snapshot changed) are discarded.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from pydantic import ValidationError
+from sqlalchemy import delete, func, select
+from sqlalchemy.orm import Session
+
+from app.config import Settings
+from app.db.models import (
+    CurriculumProgress,
+    DialogueTurn,
+    Event,
+    LessonVersion,
+    OpenQuestion,
+    Participant,
+    Response,
+    Room,
+    Round,
+    Slide,
+    UsageRecord,
+)
+from app.db.session import Database
+from app.domain.lesson import Lesson, Node
+from app.domain.phases import TIMED_PHASES, Phase
+from app.domain.slides import validate_slide
+from app.providers.base import Provider, ProviderError, TutorContext, TutorTurn, Usage
+from app.services.auth import hash_token, new_code, new_id, new_token
+from app.services.curation import (
+    CurationRejected,
+    SlideDraft,
+    SnapResponse,
+    Snapshot,
+    build_input,
+    fallback_slides,
+    label_for,
+    recommend_next,
+    slides_from_output,
+    stable_order,
+)
+from app.services.hub import Hub
+
+log = logging.getLogger(__name__)
+
+TUTOR_UNAVAILABLE = (
+    "The AI tutor isn't available right now. Keep developing your own reasoning: what would "
+    "you test, and what result would change your mind?"
+)
+REFLECTION_PROMPTS = [
+    "What is the key assumption your answer depends on?",
+    "What evidence would show your answer is wrong?",
+    "Describe a situation where your answer would not hold.",
+    "How would you explain your idea to someone who disagrees?",
+]
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, code: str, message: str = "") -> None:
+        super().__init__(message or code)
+        self.status = status
+        self.code = code
+        self.message = message or code
+
+
+@dataclass
+class Effects:
+    events: list[tuple[dict[str, Any], set[str] | None, str | None]] = field(default_factory=list)
+    start_curation: str | None = None  # snapshot id
+    cancel_curation: bool = False
+    deactivate: bool = False
+
+    def emit(
+        self, event: dict[str, Any], roles: set[str] | None = None, pid: str | None = None
+    ) -> None:
+        self.events.append((event, roles, pid))
+
+
+INSTRUCTOR = {"instructor"}
+
+
+class Engine:
+    def __init__(
+        self,
+        settings: Settings,
+        db: Database,
+        hub: Hub,
+        provider: Provider | None,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self.settings = settings
+        self.db = db
+        self.hub = hub
+        self.provider = provider
+        self.clock = clock
+        self._locks: dict[str, asyncio.Lock] = {}
+        self._lessons: dict[str, Lesson] = {}
+        self._curations: dict[str, asyncio.Task[None]] = {}
+        self._pending_tutor: set[str] = set()
+        self._ai_sem: asyncio.Semaphore | None = None
+        self.active: set[str] = set()
+
+    # ------------------------------------------------------------------ helpers
+    def lock(self, room_id: str) -> asyncio.Lock:
+        if room_id not in self._locks:
+            self._locks[room_id] = asyncio.Lock()
+        return self._locks[room_id]
+
+    @property
+    def ai_sem(self) -> asyncio.Semaphore:
+        if self._ai_sem is None:
+            self._ai_sem = asyncio.Semaphore(self.settings.ai_max_concurrency)
+        return self._ai_sem
+
+    def lesson(self, room: Room) -> Lesson:
+        if room.id not in self._lessons:
+            self._lessons[room.id] = Lesson.model_validate_json(room.lesson_json)
+        return self._lessons[room.id]
+
+    @property
+    def ai_enabled(self) -> bool:
+        return self.provider is not None
+
+    def load_active(self) -> None:
+        with self.db.session() as s:
+            ids = s.scalars(select(Room.id).where(Room.phase != Phase.ENDED)).all()
+        self.active = set(ids)
+
+    def _room(self, s: Session, room_id: str) -> Room:
+        room = s.get(Room, room_id)
+        if room is None:
+            raise ApiError(404, "room_not_found")
+        return room
+
+    def _bump(
+        self,
+        s: Session,
+        room: Room,
+        etype: str,
+        eff: Effects,
+        data: dict[str, Any] | None = None,
+        key: str | None = None,
+    ) -> None:
+        room.revision += 1
+        s.add(
+            Event(
+                room_id=room.id,
+                revision=room.revision,
+                type=etype,
+                idempotency_key=key,
+                data_json=json.dumps(data or {}),
+                created_at=self.clock(),
+            )
+        )
+        eff.emit({"type": etype, "revision": room.revision})
+
+    def _duration(self, lesson: Lesson, phase: Phase) -> float | None:
+        p = lesson.policy
+        return {
+            Phase.THINK: p.think_seconds,
+            Phase.DIALOGUE: p.dialogue_seconds,
+            Phase.REVISE: p.revise_seconds,
+            Phase.CURATE: p.curate_seconds,
+        }.get(phase)
+
+    def _set_phase(self, s: Session, room: Room, phase: Phase, eff: Effects) -> None:
+        now = self.clock()
+        room.phase = phase
+        room.phase_started_at = now
+        dur = self._duration(self.lesson(room), phase)
+        room.deadline = now + dur if dur is not None else None
+        room.paused = False
+        room.pause_remaining = None
+        self._bump(s, room, "phase_changed", eff, {"phase": phase})
+
+    async def _apply(self, room_id: str, eff: Effects) -> None:
+        if eff.cancel_curation:
+            task = self._curations.pop(room_id, None)
+            if task and not task.done():
+                task.cancel()
+        if eff.start_curation:
+            self._curations[room_id] = asyncio.create_task(
+                self._run_curation(room_id, eff.start_curation)
+            )
+        if eff.deactivate:
+            self.active.discard(room_id)
+        for event, roles, pid in eff.events:
+            await self.hub.publish(room_id, event, roles=roles, participant_id=pid)
+
+    async def wait_idle(self) -> None:
+        """Await outstanding curation tasks (tests, graceful shutdown)."""
+        tasks = [t for t in self._curations.values() if not t.done()]
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    # ------------------------------------------------------------------ rooms
+    def create_room(self, lesson_key: str) -> dict[str, str]:
+        with self.db.session() as s:
+            lv = s.get(LessonVersion, lesson_key)
+            if lv is None:
+                raise ApiError(404, "lesson_not_found")
+            from app.domain.lesson import load_lesson_yaml
+
+            lesson = load_lesson_yaml(lv.source_yaml)
+            for _ in range(20):
+                code = new_code()
+                clash = s.scalar(
+                    select(Room.id).where(Room.code == code, Room.phase != Phase.ENDED)
+                )
+                if clash is None:
+                    break
+            else:  # pragma: no cover
+                raise ApiError(503, "no_codes_available")
+            instructor_token, projection_key = new_token(), new_token()
+            room = Room(
+                id=new_id(),
+                code=code,
+                lesson_key=lv.key,
+                lesson_json=lesson.model_dump_json(),
+                phase=Phase.LOBBY,
+                revision=1,
+                node_id=lesson.start_node,
+                instructor_token_hash=hash_token(instructor_token),
+                projection_token_hash=hash_token(projection_key),
+                created_at=self.clock(),
+            )
+            s.add(room)
+        self.active.add(room.id)
+        return {
+            "room_id": room.id,
+            "code": code,
+            "instructor_token": instructor_token,
+            "projection_key": projection_key,
+        }
+
+    async def join(
+        self, code: str, alias: str, ai_consent: bool, share_consent: bool
+    ) -> dict[str, str]:
+        code = code.strip().upper()
+        with self.db.session() as s:
+            room = s.scalar(select(Room).where(Room.code == code, Room.phase != Phase.ENDED))
+            if room is None:
+                raise ApiError(404, "room_not_found", "No active room with that code")
+            room_id = room.id
+        async with self.lock(room_id):
+            with self.db.session() as s:
+                count = s.scalar(
+                    select(func.count())
+                    .select_from(Participant)
+                    .where(Participant.room_id == room_id)
+                )
+                if (count or 0) >= 200:
+                    raise ApiError(409, "room_full")
+                token = new_token()
+                p = Participant(
+                    id=new_id(),
+                    room_id=room_id,
+                    alias=alias,
+                    token_hash=hash_token(token),
+                    ai_consent=ai_consent,
+                    share_consent=share_consent,
+                    joined_at=self.clock(),
+                )
+                s.add(p)
+        await self.hub.publish(
+            room_id, {"type": "progress_changed"}, roles={"instructor", "projection"}
+        )
+        return {"room_id": room_id, "participant_id": p.id, "token": token}
+
+    async def delete_room(self, room_id: str) -> None:
+        async with self.lock(room_id):
+            task = self._curations.pop(room_id, None)
+            if task:
+                task.cancel()
+            with self.db.session() as s:
+                room = self._room(s, room_id)
+                s.delete(room)
+            self.active.discard(room_id)
+            self._lessons.pop(room_id, None)
+        await self.hub.close_room(room_id)
+
+    def purge_expired(self) -> int:
+        cutoff = self.clock() - self.settings.retention_days * 86400
+        with self.db.session() as s:
+            ids = s.scalars(select(Room.id).where(Room.created_at < cutoff)).all()
+            if ids:
+                s.execute(delete(Room).where(Room.id.in_(ids)))
+        for rid in ids:
+            self.active.discard(rid)
+            self._lessons.pop(rid, None)
+        return len(ids)
+
+    # ------------------------------------------------------------------ slides
+    def _deck(self, s: Session, room_id: str, status: str = "deck") -> list[Slide]:
+        return list(
+            s.scalars(
+                select(Slide)
+                .where(Slide.room_id == room_id, Slide.status == status)
+                .order_by(Slide.seq)
+            )
+        )
+
+    def _next_seq(self, s: Session, room_id: str) -> int:
+        cur = s.scalar(select(func.max(Slide.seq)).where(Slide.room_id == room_id))
+        return (cur or 0) + 1
+
+    def _add_slides(
+        self,
+        s: Session,
+        room: Room,
+        drafts: list[SlideDraft],
+        status: str,
+        round_id: str | None = None,
+        snapshot_id: str | None = None,
+    ) -> list[Slide]:
+        seq = self._next_seq(s, room.id)
+        out = []
+        for i, d in enumerate(drafts):
+            sl = Slide(
+                id=new_id(),
+                room_id=room.id,
+                round_id=round_id,
+                seq=seq + i,
+                status=status,
+                node_id=room.node_id,
+                type=d.content["type"],
+                content_json=json.dumps(d.content),
+                presenter_notes=d.presenter_notes,
+                source_ids_json=json.dumps(d.source_ids),
+                provenance=d.provenance,
+                snapshot_id=snapshot_id,
+                created_at=self.clock(),
+            )
+            s.add(sl)
+            out.append(sl)
+        s.flush()
+        return out
+
+    def _show(self, room: Room, slide: Slide) -> None:
+        room.current_slide_id = slide.id
+        if slide.shown_at is None:
+            slide.shown_at = self.clock()  # shown slides are frozen from here on
+
+    @staticmethod
+    def prepared_slides(node: Node) -> list[SlideDraft]:
+        def d(content: dict, notes: str | None = None) -> SlideDraft:
+            return SlideDraft(validate_slide(content), notes, [], "prepared")
+
+        if node.type == "inquiry":
+            out = []
+            if node.anchor:
+                out.append(d({"type": "anchor", "title": node.title, "body": node.anchor}))
+            out.append(
+                d(
+                    {"type": "question", "title": node.title, "prompt": node.question or ""},
+                    "Launch the inquiry when the room has the question.",
+                )
+            )
+            return out
+        if node.type == "exploration":
+            return [
+                d(
+                    {
+                        "type": "exploration",
+                        "title": node.title,
+                        "question": node.anchor or node.title,
+                        "note": "Open exploration: hypotheses welcome",
+                    },
+                    "Explore together; capture open questions for later.",
+                )
+            ]
+        if node.type == "experiment":
+            return [d({"type": "experiment", "title": node.title, "body": node.anchor or ""})]
+        return [d({"type": "anchor", "title": node.title, "body": node.anchor or ""})]
+
+    def _covered(self, s: Session, room_id: str) -> set[str]:
+        return set(
+            s.scalars(
+                select(CurriculumProgress.objective_id).where(CurriculumProgress.room_id == room_id)
+            )
+        )
+
+    def _enter_node(self, s: Session, room: Room, node_id: str, eff: Effects) -> None:
+        lesson = self.lesson(room)
+        try:
+            node = lesson.node(node_id)
+        except KeyError as exc:
+            raise ApiError(400, "unknown_node") from exc
+        for c in self._deck(s, room.id, "candidate"):
+            c.status = "discarded"
+        room.node_id = node.id
+        room.round_id = None
+        room.recommended_node_id = None
+        room.presenter_cue = None
+        slides = self._add_slides(s, room, self.prepared_slides(node), "deck")
+        self._show(room, slides[0])
+        covered = self._covered(s, room.id)
+        for oid in node.objective_ids:
+            if oid not in covered:
+                s.add(
+                    CurriculumProgress(
+                        room_id=room.id,
+                        objective_id=oid,
+                        node_id=node.id,
+                        presented_at=self.clock(),
+                    )
+                )
+        if node.type != "inquiry" and node.next:
+            room.recommended_node_id = recommend_next(
+                lesson, node, covered | set(node.objective_ids)
+            )
+        self._set_phase(s, room, Phase.PRESENTING, eff)
+
+    def _install_candidates(
+        self,
+        s: Session,
+        room: Room,
+        rnd: Round,
+        drafts: list[SlideDraft],
+        next_node: str | None,
+        source: str,
+        eff: Effects,
+        cue: str | None = None,
+    ) -> None:
+        for c in self._deck(s, room.id, "candidate"):
+            c.status = "discarded"
+        self._add_slides(s, room, drafts, "candidate", rnd.id, rnd.snapshot_id)
+        rnd.curation_source = source
+        lesson = self.lesson(room)
+        node = lesson.node(room.node_id)
+        room.recommended_node_id = next_node or recommend_next(
+            lesson, node, self._covered(s, room.id)
+        )
+        room.presenter_cue = cue or drafts[0].presenter_notes if drafts else None
+        eff.emit({"type": "slides_ready"}, INSTRUCTOR)
+
+    def _fallback_to_ready(self, s: Session, room: Room, eff: Effects, reason: str | None) -> None:
+        rnd = s.get(Round, room.round_id) if room.round_id else None
+        if rnd is None or rnd.snapshot_json is None:
+            raise ApiError(409, "no_snapshot")
+        lesson = self.lesson(room)
+        drafts, nxt = fallback_slides(
+            lesson, lesson.node(room.node_id), Snapshot.from_json(rnd.snapshot_json)
+        )
+        if reason:
+            room.degraded = reason
+            eff.emit({"type": "degraded"}, INSTRUCTOR)
+        self._install_candidates(s, room, rnd, drafts, nxt, "fallback", eff)
+        self._set_phase(s, room, Phase.DISCUSSION_READY, eff)
+        eff.cancel_curation = True
+
+    # ------------------------------------------------------------------ rounds
+    def _eligible(self, rnd: Round) -> list[str]:
+        return list(json.loads(rnd.eligible_json))
+
+    def _responses(self, s: Session, rnd: Round) -> dict[str, Response]:
+        return {
+            r.participant_id: r
+            for r in s.scalars(select(Response).where(Response.round_id == rnd.id))
+        }
+
+    def _launch(self, s: Session, room: Room, eff: Effects) -> None:
+        node = self.lesson(room).node(room.node_id)
+        if node.type != "inquiry":
+            raise ApiError(409, "not_an_inquiry", "This node has no inquiry question")
+        eligible = list(
+            s.scalars(
+                select(Participant.id)
+                .where(Participant.room_id == room.id, Participant.withdrawn.is_(False))
+                .order_by(Participant.joined_at)
+            )
+        )
+        seq = (s.scalar(select(func.max(Round.seq)).where(Round.room_id == room.id)) or 0) + 1
+        rnd = Round(
+            id=new_id(),
+            room_id=room.id,
+            seq=seq,
+            node_id=node.id,
+            started_at=self.clock(),
+            eligible_json=json.dumps(eligible),
+        )
+        s.add(rnd)
+        s.flush()
+        for pid in eligible:
+            s.add(Response(id=new_id(), round_id=rnd.id, participant_id=pid))
+        room.round_id = rnd.id
+        room.degraded = None
+        # Park the deck on this node's question so it is what the room returns to.
+        question = next(
+            (
+                d
+                for d in reversed(self._deck(s, room.id))
+                if d.node_id == node.id and d.type == "question"
+            ),
+            None,
+        )
+        if question is not None:
+            self._show(room, question)
+        self._set_phase(s, room, Phase.THINK, eff)
+
+    def _after_think(self, s: Session, room: Room, eff: Effects) -> None:
+        rnd = s.get(Round, room.round_id)
+        assert rnd is not None
+        consenting = s.scalar(
+            select(func.count())
+            .select_from(Participant)
+            .where(Participant.id.in_(self._eligible(rnd)), Participant.ai_consent.is_(True))
+        )
+        if self.ai_enabled and consenting:
+            self._set_phase(s, room, Phase.DIALOGUE, eff)
+        else:
+            self._set_phase(s, room, Phase.REVISE, eff)
+
+    def _enter_curate(self, s: Session, room: Room, eff: Effects) -> None:
+        rnd = s.get(Round, room.round_id)
+        assert rnd is not None
+        eligible = self._eligible(rnd)
+        responses = self._responses(s, rnd)
+        people = {
+            p.id: p for p in s.scalars(select(Participant).where(Participant.id.in_(eligible)))
+        }
+        snapshot_id = new_id()
+        snap = Snapshot(snapshot_id, rnd.id, rnd.node_id, len(eligible))
+        for i, pid in enumerate(stable_order(snapshot_id, eligible)):
+            r, p = responses.get(pid), people.get(pid)
+            if r is None or p is None:
+                continue
+            initial = r.initial_text if r.initial_status == "submitted" else ""
+            revised = r.revised_status == "submitted" and not r.revised_unchanged
+            final = r.revised_text if r.revised_status == "submitted" else initial
+            snap.responses.append(
+                SnapResponse(
+                    rid=f"r{i + 1}",
+                    label=label_for(i),
+                    participant_id=pid,
+                    initial=initial,
+                    final=final,
+                    revised=revised,
+                    share=p.share_consent,
+                    ai=p.ai_consent,
+                )
+            )
+        rnd.snapshot_id = snapshot_id
+        rnd.snapshot_json = snap.to_json()
+        self._set_phase(s, room, Phase.CURATE, eff)
+        if self.provider is None or not snap.for_ai():
+            self._fallback_to_ready(s, room, eff, None)
+        elif room.tokens_used >= self.settings.room_token_budget:
+            self._fallback_to_ready(s, room, eff, "Token budget reached; using simple slides")
+        else:
+            eff.start_curation = snapshot_id
+
+    async def _run_curation(self, room_id: str, snapshot_id: str) -> None:
+        assert self.provider is not None
+        with self.db.session() as s:
+            room = self._room(s, room_id)
+            rnd = s.get(Round, room.round_id) if room.round_id else None
+            if rnd is None or rnd.snapshot_id != snapshot_id or rnd.snapshot_json is None:
+                return
+            lesson = self.lesson(room)
+            node = lesson.node(room.node_id)
+            snap = Snapshot.from_json(rnd.snapshot_json)
+            remaining = max(1.0, (room.deadline or self.clock()) - self.clock())
+        inp = build_input(lesson, node, snap, int(remaining))
+        started = time.monotonic()
+        drafts: list[SlideDraft] | None = None
+        nxt: str | None = None
+        cue: str | None = None
+        questions: list[str] = []
+        usage = Usage(provider=self.provider.name, model="")
+        status = "ok"
+        try:
+            async with self.ai_sem:
+                out, usage = await asyncio.wait_for(
+                    self.provider.curate(inp, timeout=remaining), timeout=remaining + 0.5
+                )
+            drafts, nxt = slides_from_output(out, snap, lesson, node, self.provider.name)
+            cue, questions = out.presenter_cue or None, out.open_questions
+        except asyncio.CancelledError:
+            raise
+        except (ProviderError, CurationRejected, ValidationError, TimeoutError) as exc:
+            status = getattr(
+                exc, "status", "invalid" if isinstance(exc, CurationRejected) else "timeout"
+            )
+            log.warning("curation failed for room=%s: %s", room_id, _describe(exc))
+        latency = int((time.monotonic() - started) * 1000)
+
+        eff = Effects()
+        async with self.lock(room_id):
+            with self.db.session() as s:
+                room_obj = s.get(Room, room_id)
+                if room_obj is None:
+                    return
+                room = room_obj
+                self._record_usage(s, room, "curator", usage, status, latency)
+                rnd = s.get(Round, room.round_id) if room.round_id else None
+                if room.phase != Phase.CURATE or rnd is None or rnd.snapshot_id != snapshot_id:
+                    log.info("discarding stale curation for room=%s", room_id)
+                    return
+                if drafts is None:
+                    self._fallback_to_ready(
+                        s, room, eff, "Curator unavailable; using simple slides"
+                    )
+                    eff.cancel_curation = False
+                else:
+                    for q in questions:
+                        s.add(
+                            OpenQuestion(
+                                room_id=room.id,
+                                round_id=rnd.id,
+                                text=q,
+                                source="curator",
+                                created_at=self.clock(),
+                            )
+                        )
+                    self._install_candidates(
+                        s, room, rnd, drafts, nxt, f"curator:{self.provider.name}", eff, cue
+                    )
+                    self._set_phase(s, room, Phase.DISCUSSION_READY, eff)
+        self._curations.pop(room_id, None)
+        await self._apply(room_id, eff)
+
+    def _record_usage(
+        self, s: Session, room: Room, role: str, usage: Usage, status: str, latency_ms: int
+    ) -> None:
+        s.add(
+            UsageRecord(
+                room_id=room.id,
+                role=role,
+                provider=usage.provider,
+                model=usage.model or "",
+                prompt_tokens=usage.prompt_tokens,
+                completion_tokens=usage.completion_tokens,
+                status=status,
+                latency_ms=latency_ms,
+                created_at=self.clock(),
+            )
+        )
+        room.tokens_used += usage.prompt_tokens + usage.completion_tokens
+
+    # ------------------------------------------------------------------ commands
+    async def command(
+        self,
+        room_id: str,
+        ctype: str,
+        expected_revision: int | None,
+        idempotency_key: str | None,
+        args: dict[str, Any],
+    ) -> int:
+        eff = Effects()
+        async with self.lock(room_id):
+            with self.db.session() as s:
+                room = self._room(s, room_id)
+                if idempotency_key:
+                    prior = s.scalar(
+                        select(Event).where(
+                            Event.room_id == room_id, Event.idempotency_key == idempotency_key
+                        )
+                    )
+                    if prior is not None:
+                        return room.revision  # replay: already applied
+                if expected_revision is not None and expected_revision != room.revision:
+                    raise ApiError(409, "stale_revision", f"Room is at revision {room.revision}")
+                if room.phase == Phase.ENDED:
+                    raise ApiError(409, "room_ended")
+                self._dispatch(s, room, ctype, args, eff)
+                s.add(
+                    Event(
+                        room_id=room.id,
+                        revision=room.revision,
+                        type=f"command:{ctype}",
+                        idempotency_key=idempotency_key,
+                        data_json=json.dumps(args)[:1000],
+                        created_at=self.clock(),
+                    )
+                )
+                revision = room.revision
+        await self._apply(room_id, eff)
+        return revision
+
+    def _dispatch(
+        self, s: Session, room: Room, ctype: str, args: dict[str, Any], eff: Effects
+    ) -> None:
+        phase = Phase(room.phase)
+
+        def need(*phases: Phase) -> None:
+            if phase not in phases:
+                raise ApiError(409, "wrong_phase", f"'{ctype}' is not valid during {phase}")
+
+        match ctype:
+            case "start":
+                need(Phase.LOBBY)
+                self._enter_node(s, room, room.node_id, eff)
+            case "launch":
+                need(Phase.PRESENTING)
+                self._launch(s, room, eff)
+            case "pause":
+                need(*TIMED_PHASES)
+                if room.paused:
+                    raise ApiError(409, "already_paused")
+                room.paused = True
+                room.pause_remaining = max(0.0, (room.deadline or self.clock()) - self.clock())
+                room.deadline = None
+                self._bump(s, room, "paused", eff)
+            case "resume":
+                if not room.paused:
+                    raise ApiError(409, "not_paused")
+                room.paused = False
+                room.deadline = self.clock() + (room.pause_remaining or 0.0)
+                room.pause_remaining = None
+                self._bump(s, room, "resumed", eff)
+            case "extend":
+                need(*TIMED_PHASES)
+                secs = float(args.get("seconds", 60))
+                if not 5 <= secs <= 900:
+                    raise ApiError(400, "invalid_seconds")
+                if room.paused:
+                    room.pause_remaining = (room.pause_remaining or 0.0) + secs
+                else:
+                    room.deadline = (room.deadline or self.clock()) + secs
+                self._bump(s, room, "extended", eff, {"seconds": secs})
+            case "advance":
+                need(
+                    Phase.THINK, Phase.DIALOGUE, Phase.REVISE, Phase.CURATE, Phase.DISCUSSION_READY
+                )
+                if phase == Phase.THINK:
+                    self._after_think(s, room, eff)
+                elif phase == Phase.DIALOGUE:
+                    self._set_phase(s, room, Phase.REVISE, eff)
+                elif phase == Phase.REVISE:
+                    self._enter_curate(s, room, eff)
+                elif phase == Phase.CURATE:
+                    self._fallback_to_ready(s, room, eff, None)
+                else:
+                    self._start_discussion(s, room, eff)
+            case "skip_ai":
+                need(Phase.THINK, Phase.DIALOGUE, Phase.CURATE, Phase.DISCUSSION_READY)
+                if phase in (Phase.THINK, Phase.DIALOGUE):
+                    self._set_phase(s, room, Phase.REVISE, eff)
+                elif phase == Phase.CURATE:
+                    self._fallback_to_ready(s, room, eff, None)
+                else:
+                    rnd = s.get(Round, room.round_id) if room.round_id else None
+                    if rnd is None or rnd.curation_source == "fallback":
+                        raise ApiError(409, "already_fallback")
+                    self._fallback_to_ready(s, room, eff, None)
+            case "next_slide" | "prev_slide":
+                need(Phase.PRESENTING, Phase.DISCUSSION_READY, Phase.DISCUSSION)
+                deck = self._deck(s, room.id)
+                idx = next((i for i, d in enumerate(deck) if d.id == room.current_slide_id), -1)
+                new = idx + (1 if ctype == "next_slide" else -1)
+                if not 0 <= new < len(deck):
+                    raise ApiError(409, "no_slide")
+                self._show(room, deck[new])
+                self._bump(s, room, "slide_changed", eff)
+            case "goto_node":
+                need(Phase.PRESENTING, Phase.DISCUSSION_READY, Phase.DISCUSSION)
+                self._enter_node(s, room, str(args.get("node_id", "")), eff)
+            case "end":
+                room.phase = Phase.ENDED
+                room.ended_at = self.clock()
+                room.deadline = None
+                room.paused = False
+                self._bump(s, room, "ended", eff)
+                eff.cancel_curation = True
+                eff.deactivate = True
+            case "dismiss_help":
+                p = s.get(Participant, str(args.get("participant_id", "")))
+                if p is None or p.room_id != room.id:
+                    raise ApiError(404, "participant_not_found")
+                p.help_requested_at = None
+                eff.emit({"type": "help_changed"}, INSTRUCTOR)
+            case _:
+                raise ApiError(400, "unknown_command")
+
+    def _start_discussion(self, s: Session, room: Room, eff: Effects) -> None:
+        cands = self._deck(s, room.id, "candidate")
+        for c in cands:
+            c.status = "deck"
+        if cands:
+            self._show(room, cands[0])
+        self._set_phase(s, room, Phase.DISCUSSION, eff)
+
+    # ------------------------------------------------------------------ scheduler
+    async def tick(self) -> None:
+        for room_id in list(self.active):
+            try:
+                await self.check_room(room_id)
+            except Exception:  # noqa: BLE001 - one bad room must not stop the scheduler
+                log.exception("tick failed for room %s", room_id)
+
+    async def check_room(self, room_id: str) -> None:
+        eff = Effects()
+        async with self.lock(room_id):
+            with self.db.session() as s:
+                room = s.get(Room, room_id)
+                if room is None or room.phase == Phase.ENDED:
+                    self.active.discard(room_id)
+                    return
+                phase = Phase(room.phase)
+                if room.paused or phase not in TIMED_PHASES or room.round_id is None:
+                    return
+                now = self.clock()
+                due = room.deadline is not None and now >= room.deadline
+                elapsed = now - (room.phase_started_at or now)
+                rnd = s.get(Round, room.round_id)
+                assert rnd is not None
+                if phase == Phase.CURATE:
+                    if due:
+                        self._fallback_to_ready(
+                            s, room, eff, "Curator took too long; using simple slides"
+                        )
+                else:
+                    resp = self._responses(s, rnd)
+                    rs = [resp[p] for p in self._eligible(rnd) if p in resp]
+                    if phase == Phase.THINK:
+                        done = all(r.initial_status != "draft" for r in rs)
+                        if due or (done and elapsed >= self.settings.min_think_seconds):
+                            self._after_think(s, room, eff)
+                    elif phase == Phase.DIALOGUE:
+                        done = all(r.dialogue_done for r in rs)
+                        if due or (done and elapsed >= self.settings.min_dialogue_seconds):
+                            self._set_phase(s, room, Phase.REVISE, eff)
+                    elif phase == Phase.REVISE:
+                        done = all(r.revised_status != "draft" for r in rs)
+                        if due or done:
+                            self._enter_curate(s, room, eff)
+        await self._apply(room_id, eff)
+
+    # ------------------------------------------------------------------ participants
+    def _participant_round(
+        self, s: Session, room_id: str, pid: str, round_id: str, *phases: Phase
+    ) -> tuple[Room, Round, Response]:
+        room = self._room(s, room_id)
+        if room.round_id is None or room.round_id != round_id:
+            raise ApiError(409, "stale_round", "That round is no longer active")
+        if Phase(room.phase) not in phases:
+            raise ApiError(409, "wrong_phase", f"Not available during {room.phase}")
+        rnd = s.get(Round, round_id)
+        assert rnd is not None
+        if pid not in self._eligible(rnd):
+            raise ApiError(403, "not_eligible", "You joined after this round started")
+        resp = s.scalar(
+            select(Response).where(Response.round_id == round_id, Response.participant_id == pid)
+        )
+        assert resp is not None
+        return room, rnd, resp
+
+    def _clean(self, text: str, limit: int) -> str:
+        text = text.replace("\x00", "").strip()
+        if len(text) > limit:
+            raise ApiError(400, "too_long", f"Limit is {limit} characters")
+        return text
+
+    async def participant_action(
+        self, room_id: str, pid: str, round_id: str, action: str, text: str = ""
+    ) -> None:
+        eff = Effects()
+        check = False
+        async with self.lock(room_id):
+            with self.db.session() as s:
+                limit = self.settings.max_answer_chars
+                if action == "draft_initial":
+                    _, _, r = self._participant_round(s, room_id, pid, round_id, Phase.THINK)
+                    if r.initial_status == "draft":
+                        r.initial_text = self._clean(text, limit)
+                    return
+                if action == "draft_revised":
+                    _, _, r = self._participant_round(s, room_id, pid, round_id, Phase.REVISE)
+                    if r.revised_status == "draft":
+                        r.revised_text = self._clean(text, limit)
+                    return
+                if action in ("submit_initial", "abstain_initial"):
+                    _, _, r = self._participant_round(s, room_id, pid, round_id, Phase.THINK)
+                    if r.initial_status != "draft":
+                        raise ApiError(409, "already_submitted", "Your first answer is locked in")
+                    if action == "submit_initial":
+                        clean = self._clean(text, limit)
+                        if not clean:
+                            raise ApiError(400, "empty_answer")
+                        r.initial_text = clean
+                        r.initial_status = "submitted"
+                    else:
+                        r.initial_status = "abstained"
+                    r.initial_at = self.clock()
+                    check = True
+                elif action == "done":
+                    _, _, r = self._participant_round(s, room_id, pid, round_id, Phase.DIALOGUE)
+                    r.dialogue_done = True
+                    check = True
+                elif action in ("submit_revised", "unchanged_revised", "abstain_revised"):
+                    _, _, r = self._participant_round(s, room_id, pid, round_id, Phase.REVISE)
+                    if r.revised_status != "draft":
+                        raise ApiError(409, "already_submitted")
+                    if action == "submit_revised":
+                        clean = self._clean(text, limit)
+                        if not clean:
+                            raise ApiError(400, "empty_answer")
+                        r.revised_text = clean
+                        r.revised_status = "submitted"
+                    elif action == "unchanged_revised":
+                        if r.initial_status != "submitted":
+                            raise ApiError(409, "no_initial_answer")
+                        r.revised_text = r.initial_text
+                        r.revised_unchanged = True
+                        r.revised_status = "submitted"
+                    else:
+                        r.revised_status = "abstained"
+                    r.revised_at = self.clock()
+                    check = True
+                else:
+                    raise ApiError(400, "unknown_action")
+                eff.emit({"type": "progress_changed"}, {"instructor", "projection"})
+                eff.emit({"type": "self_changed"}, {"participant"}, pid)
+        await self._apply(room_id, eff)
+        if check:
+            await self.check_room(room_id)
+
+    async def request_help(self, room_id: str, pid: str, on: bool) -> None:
+        async with self.lock(room_id):
+            with self.db.session() as s:
+                p = s.get(Participant, pid)
+                assert p is not None
+                p.help_requested_at = self.clock() if on else None
+        await self.hub.publish(room_id, {"type": "help_requested"}, roles=INSTRUCTOR)
+
+    async def set_consent(self, room_id: str, pid: str, ai: bool, share: bool) -> None:
+        async with self.lock(room_id):
+            with self.db.session() as s:
+                p = s.get(Participant, pid)
+                assert p is not None
+                p.ai_consent, p.share_consent = ai, share
+        await self.hub.publish(room_id, {"type": "progress_changed"}, roles=INSTRUCTOR)
+
+    async def withdraw(self, room_id: str, pid: str) -> None:
+        async with self.lock(room_id):
+            with self.db.session() as s:
+                p = s.get(Participant, pid)
+                assert p is not None
+                p.withdrawn = True
+        await self.hub.publish(room_id, {"type": "progress_changed"}, roles=INSTRUCTOR)
+
+    # ------------------------------------------------------------------ tutor
+    async def dialogue(
+        self, room_id: str, pid: str, round_id: str, request_id: str, message: str
+    ) -> dict[str, Any]:
+        provider = self.provider
+        pending_key = f"{round_id}:{pid}"
+        async with self.lock(room_id):
+            with self.db.session() as s:
+                room, rnd, resp = self._participant_round(s, room_id, pid, round_id, Phase.DIALOGUE)
+                existing = s.scalar(
+                    select(DialogueTurn).where(
+                        DialogueTurn.round_id == round_id,
+                        DialogueTurn.participant_id == pid,
+                        DialogueTurn.request_id == request_id,
+                        DialogueTurn.role.in_(("tutor", "system")),
+                    )
+                )
+                if existing is not None:  # idempotent replay; never re-bills
+                    return _turn(existing)
+                if room.paused:
+                    raise ApiError(409, "paused", "The instructor paused the room")
+                participant = s.get(Participant, pid)
+                assert participant is not None
+                if not participant.ai_consent:
+                    raise ApiError(403, "ai_opt_out", "You chose to work without the AI tutor")
+                if provider is None:
+                    raise ApiError(409, "ai_unavailable")
+                if pending_key in self._pending_tutor:
+                    raise ApiError(409, "tutor_pending", "Still waiting on the previous reply")
+                turns = list(
+                    s.scalars(
+                        select(DialogueTurn)
+                        .where(
+                            DialogueTurn.round_id == round_id, DialogueTurn.participant_id == pid
+                        )
+                        .order_by(DialogueTurn.id)
+                    )
+                )
+                lesson = self.lesson(room)
+                tutor_used = sum(1 for t in turns if t.role == "tutor")
+                if tutor_used >= lesson.policy.max_tutor_turns:
+                    raise ApiError(409, "turn_limit", "You've used all tutor turns this round")
+                if room.tokens_used >= self.settings.room_token_budget:
+                    raise ApiError(409, "budget_exhausted", "The class AI budget is used up")
+                msg = self._clean(message, self.settings.max_message_chars)
+                has_student_turn = any(
+                    t.request_id == request_id and t.role == "student" for t in turns
+                )
+                if msg and not has_student_turn:
+                    st = DialogueTurn(
+                        round_id=round_id,
+                        participant_id=pid,
+                        role="student",
+                        text=msg,
+                        request_id=request_id,
+                        created_at=self.clock(),
+                    )
+                    s.add(st)
+                    turns.append(st)
+                elif not msg and turns:
+                    raise ApiError(400, "empty_message")
+                node = lesson.node(room.node_id)
+                objective = (
+                    lesson.objective(node.objective_ids[0]).description
+                    if node.objective_ids
+                    else None
+                )
+                ctx = TutorContext(
+                    question=node.question or node.title,
+                    objective=objective,
+                    context=node.context,
+                    original_answer=resp.initial_text if resp.initial_status == "submitted" else "",
+                    answer_status=resp.initial_status,  # type: ignore[arg-type]
+                    dialogue=[
+                        TutorTurn(role=t.role, text=t.text)  # type: ignore[arg-type]
+                        for t in turns
+                        if t.role in ("student", "tutor")
+                    ],
+                    tutor_turns_used=tutor_used,
+                    max_turns=lesson.policy.max_tutor_turns,
+                    remaining_seconds=int(max(0, (room.deadline or self.clock()) - self.clock())),
+                )
+                self._pending_tutor.add(pending_key)
+
+        started = time.monotonic()
+        out = None
+        usage = Usage(provider=provider.name, model="")
+        status = "ok"
+        try:
+            timeout = min(self.settings.ai_timeout_seconds, max(3.0, ctx.remaining_seconds + 5.0))
+            async with self.ai_sem:
+                out, usage = await asyncio.wait_for(
+                    provider.tutor(ctx, timeout=timeout), timeout=timeout + 0.5
+                )
+        except (ProviderError, ValidationError, TimeoutError) as exc:
+            status = getattr(exc, "status", "timeout")
+            log.warning("tutor failed for room=%s: %s", room_id, _describe(exc))
+        finally:
+            self._pending_tutor.discard(pending_key)
+        latency = int((time.monotonic() - started) * 1000)
+
+        degraded = False
+        async with self.lock(room_id):
+            with self.db.session() as s:
+                room_obj = s.get(Room, room_id)
+                if room_obj is None:
+                    raise ApiError(404, "room_not_found")
+                self._record_usage(s, room_obj, "tutor", usage, status, latency)
+                if out is not None:
+                    turn = DialogueTurn(
+                        round_id=round_id,
+                        participant_id=pid,
+                        role="tutor",
+                        text=out.message,
+                        request_id=request_id,
+                        mode=out.mode,
+                        readiness=out.readiness,
+                        model=usage.model,
+                        created_at=self.clock(),
+                    )
+                else:
+                    turn = DialogueTurn(
+                        round_id=round_id,
+                        participant_id=pid,
+                        role="system",
+                        text=TUTOR_UNAVAILABLE,
+                        request_id=request_id,
+                        created_at=self.clock(),
+                    )
+                    if not room_obj.degraded:
+                        room_obj.degraded = "Some tutor requests failed"
+                        degraded = True
+                s.add(turn)
+                s.flush()
+                result = _turn(turn)
+        if degraded:
+            await self.hub.publish(room_id, {"type": "degraded"}, roles=INSTRUCTOR)
+        return result
+
+
+def _describe(exc: Exception) -> str:
+    """Error summary safe for logs: field locations only, never student text."""
+    if isinstance(exc, ValidationError):
+        locs = {".".join(str(x) for x in e["loc"]) for e in exc.errors(include_input=False)}
+        return f"ValidationError at {sorted(locs)[:5]}"
+    return f"{type(exc).__name__}: {exc}"[:200]
+
+
+def _turn(t: DialogueTurn) -> dict[str, Any]:
+    return {"role": t.role, "text": t.text, "mode": t.mode, "request_id": t.request_id}

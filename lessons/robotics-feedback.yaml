@@ -1,0 +1,40 @@
+schema_version: 1
+id: robotics-feedback
+title: Robotic motion and feedback
+start_node: motion
+objectives:
+  - id: feedback
+    description: Explain why measuring output enables correction.
+    required: true
+nodes:
+  - id: motion
+    type: inquiry
+    title: Why do robots drift?
+    anchor: A robot attempts to drive in a straight line.
+    question: How could a robot know that it has made a mistake?
+    context: Equal motor commands do not guarantee equal motion.
+    expected_misconceptions:
+      - Equal motor commands always produce straight travel.
+    next: [feedback, traction]
+  - id: traction
+    type: exploration
+    title: What if the wheels slip?
+    next: [feedback]
+  - id: feedback
+    type: concept
+    title: Feedback control
+    objective_ids: [feedback]
+    anchor: Measure output, compare to target, and adjust the input.
+    next: [experiment]
+  - id: experiment
+    type: experiment
+    title: Test open-loop and closed-loop motion
+    anchor: Compare repeated runs on a safe flat surface using available robots.
+    next: []
+policy:
+  think_seconds: 120
+  dialogue_seconds: 300
+  revise_seconds: 90
+  curate_seconds: 30
+  max_tutor_turns: 5
+  exploration_budget_seconds: 600

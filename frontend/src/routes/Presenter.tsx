@@ -4,13 +4,15 @@ import { api, ApiError } from "../api/client";
 import type { CommandType, InstructorSnapshot } from "../api/types";
 import { ErrorNote, Meter, PhaseBadge, Timer } from "../components/common";
 import { SlideView } from "../slides/Slide";
-import { loadInstructor, projectionUrl } from "../session/storage";
+import { loadInstructor, projectionUrl, saveParticipant } from "../session/storage";
+import { KnowledgeCard } from "./KnowledgeCard";
 import { useRoom } from "../session/useRoom";
 
 function provenanceLabel(p: string): string {
   if (p === "prepared") return "Prepared";
   if (p === "fallback") return "Simple (no AI)";
   if (p.startsWith("curator:")) return "Generated from responses";
+  if (p === "knowledge_scan") return "Knowledge scan (provisional)";
   return p;
 }
 
@@ -61,7 +63,7 @@ export function Presenter() {
 
   const phase = s.room.phase;
   const p = s.progress;
-  const timed = ["THINK", "DIALOGUE", "REVISE", "CURATE"].includes(phase);
+  const timed = ["THINK", "SCAN", "DIALOGUE", "REVISE", "CURATE"].includes(phase);
   const slidePhase = ["PRESENTING", "DISCUSSION_READY", "DISCUSSION"].includes(phase);
   const projUrl = projectionUrl(roomId, session.projectionKey);
   const uncovered = s.objectives.filter((o) => o.required && !o.covered);
@@ -134,18 +136,22 @@ export function Presenter() {
                   <button className="primary" disabled={busy} onClick={() => void run("resume")}>
                     Resume
                   </button>
-                ) : phase !== "CURATE" ? (
+                ) : phase !== "CURATE" && phase !== "SCAN" ? (
                   <button disabled={busy} onClick={() => void run("pause")}>
                     Pause
                   </button>
                 ) : null}
-                {phase !== "CURATE" ? (
+                {phase !== "CURATE" && phase !== "SCAN" ? (
                   <button disabled={busy} onClick={() => void run("extend", { seconds: 60 })}>
                     +1 min
                   </button>
                 ) : null}
                 <button disabled={busy} onClick={() => void run("advance")}>
-                  {phase === "CURATE" ? "Use simple slides now" : "Next phase ▶"}
+                  {phase === "CURATE"
+                    ? "Use simple slides now"
+                    : phase === "SCAN"
+                      ? "Skip the scan ▶"
+                      : "Next phase ▶"}
                 </button>
                 {phase === "THINK" || phase === "DIALOGUE" ? (
                   <button disabled={busy} onClick={() => void run("skip_ai")} title="Go straight to revision">
@@ -211,6 +217,18 @@ export function Presenter() {
             <p className="banner warn" role="status">
               {s.degraded}
             </p>
+          ) : null}
+
+          {s.knowledge ? (
+            <KnowledgeCard
+              k={s.knowledge}
+              busy={busy}
+              onDismiss={
+                ["complete", "partial"].includes(s.knowledge.status)
+                  ? () => void run("dismiss_knowledge")
+                  : undefined
+              }
+            />
           ) : null}
 
           {s.cue ? (
@@ -294,6 +312,34 @@ export function Presenter() {
                   <li key={i}>{q}</li>
                 ))}
               </ul>
+            </section>
+          ) : null}
+
+          {phase !== "ENDED" ? (
+            <section className="side-card">
+              <h3>Answer too</h3>
+              <p className="muted small">
+                Optional. Answer the question yourself, privately, on a second tab. The room never
+                waits for you.
+              </p>
+              <button
+                disabled={busy}
+                onClick={() =>
+                  void (async () => {
+                    const tab = window.open("about:blank", "_blank");
+                    try {
+                      const r = await api.facilitatorParticipant(roomId, session.token);
+                      saveParticipant(roomId, r.token);
+                      if (tab) tab.location.href = `/s/${roomId}`;
+                    } catch (e) {
+                      tab?.close();
+                      setCmdError(e instanceof ApiError ? e : new ApiError(0, "network", String(e)));
+                    }
+                  })()
+                }
+              >
+                Answer as participant
+              </button>
             </section>
           ) : null}
 

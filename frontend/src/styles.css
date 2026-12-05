@@ -223,3 +223,23 @@ label.check input { width: 1.2rem; height: 1.2rem; margin-top: 0.2rem; flex: non
 .slide.thumb .slide-kind { font-size: 0.7rem; }
 .slide.thumb .excerpts { gap: 0.4rem; }
 .slide.thumb .excerpt { padding: 0.4rem 0.6rem; }
+
+/* ---------- CR-001 knowledge reveal ---------- */
+.bands { list-style: none; padding: 0; margin: 1rem 0; display: grid; gap: 0.5em; }
+.bands li { display: grid; grid-template-columns: minmax(8em, 14em) 1fr 3em; align-items: center; gap: 0.75em; }
+.band-bar { display: block; height: 1.1em; border-radius: 4px; background: var(--accent, #3b6fd8); min-width: 4px; }
+.band-count { font-variant-numeric: tabular-nums; text-align: right; font-weight: 600; }
+.chips { list-style: none; padding: 0; margin: 1rem 0; display: flex; flex-wrap: wrap; gap: 0.5em; }
+.chip { border: 2px solid currentColor; border-radius: 999px; padding: 0.3em 0.9em; }
+.chip span { opacity: 0.8; font-size: 0.85em; }
+.chip-demonstrated { color: #1d7a46; }
+.chip-partial { color: #8a6a00; }
+.chip-mixed, .chip-worth_testing { color: #a0461d; border-style: dashed; }
+.chip-open { color: #5b6270; border-style: dotted; }
+.coverage { font-weight: 600; }
+.slide.thumb .bands li { grid-template-columns: 7em 1fr 2em; }
+.knowledge .k-bands { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 0.25em 0.75em; font-size: 0.85em; }
+.k-concepts { width: 100%; border-collapse: collapse; font-size: 0.85em; }
+.k-concepts th, .k-concepts td { padding: 0.15em 0.3em; text-align: left; border-bottom: 1px solid #0001; }
+.k-concepts td { font-variant-numeric: tabular-nums; }
+.k-concepts tbody th { font-weight: normal; }

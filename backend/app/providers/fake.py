@@ -10,6 +10,10 @@ import asyncio
 import re
 
 from app.providers.base import (
+    AnswerResult,
+    AssessInput,
+    AssessOutput,
+    ConceptResult,
     CuratorInput,
     CuratorOutput,
     TutorContext,
@@ -139,6 +143,18 @@ class FakeProvider:
                 mode="challenge",
                 readiness="developing",
             )
+        elif turn == 0 and ctx.focus and ctx.focus.to_explore:
+            idea = ctx.focus.to_explore[0].rstrip(".").lower()
+            lead = (
+                f"You've got a handle on {ctx.focus.demonstrated[0].rstrip('.').lower()}. "
+                if ctx.focus.demonstrated
+                else ""
+            )
+            out = TutorOutput(
+                message=f"{lead}How might {idea} fit into your idea? What would you look for?",
+                mode="extend" if ctx.focus.demonstrated else "scaffold",
+                readiness="developing",
+            )
         elif turn == 0:
             out = TutorOutput(
                 message="Walk me through your reasoning: what is the key assumption your answer "
@@ -176,6 +192,19 @@ class FakeProvider:
             model="fake-tutor",
             prompt_tokens=tokens,
             completion_tokens=len(out.message.split()),
+        )
+
+    # ---------------- assessor ----------------
+    async def assess(self, inp: AssessInput, timeout: float) -> tuple[AssessOutput, Usage]:
+        if self.latency:
+            await asyncio.sleep(min(self.latency, timeout))
+        out = fake_assess(inp)
+        tokens = sum(len(a.text.split()) for a in inp.answers) + 50 * len(inp.concepts)
+        return out, Usage(
+            provider="fake",
+            model="fake-assessor",
+            prompt_tokens=tokens,
+            completion_tokens=30 * len(inp.answers),
         )
 
     # ---------------- curator ----------------
@@ -280,3 +309,116 @@ class FakeProvider:
         return out, Usage(
             provider="fake", model="fake-curator", prompt_tokens=tokens, completion_tokens=200
         )
+
+
+# ---------------- assessor ----------------
+
+_SENT = re.compile(r"[^.!?;\n]+[.!?;]?")
+
+
+_SUFFIXES = (
+    "ations",
+    "ation",
+    "ions",
+    "ion",
+    "ings",
+    "ing",
+    "ers",
+    "er",
+    "ed",
+    "es",
+    "al",
+    "s",
+    "e",
+)
+
+
+def _stem(w: str) -> str:
+    for suf in _SUFFIXES:
+        if w.endswith(suf) and len(w) - len(suf) >= 3:
+            return w[: -len(suf)]
+    return w
+
+
+def _stem_match(a: str, b: str) -> bool:
+    """Crude morphology: 'measure'~'measuring', 'compare'~'comparison'.
+
+    Not 'identical'~'identify'.
+    """
+    sa, sb = _stem(a), _stem(b)
+    if sa == sb:
+        return True
+    short, long_ = sorted((sa, sb), key=len)
+    return len(short) >= 5 and long_.startswith(short)
+
+
+def _hits(keywords: set[str], words: set[str]) -> set[str]:
+    return {k for k in keywords if any(_stem_match(k, w) for w in words)}
+
+
+def fake_assess(inp: AssessInput) -> AssessOutput:
+    """Keyword overlap against each concept's description + evidence criterion.
+
+    Words shared by most concepts (e.g. the subject itself) are ignored. Evidence excerpts
+    are always verbatim sentences from the answer, so they pass server verification.
+    """
+    concept_words = {c.id: content_words(f"{c.description} {c.evidence}") for c in inp.concepts}
+    freq: dict[str, int] = {}
+    for ws in concept_words.values():
+        for w in ws:
+            freq[w] = freq.get(w, 0) + 1
+    common = {w for w, n in freq.items() if len(inp.concepts) > 1 and n > len(inp.concepts) / 2}
+    keywords = {cid: ws - common for cid, ws in concept_words.items()}
+
+    results = []
+    for a in inp.answers:
+        sentences = [x.strip() for x in _SENT.findall(a.text) if x.strip()]
+        concepts = []
+        score = 0
+        for c in inp.concepts:
+            status = "not_demonstrated"
+            excerpt = None
+            for m in c.misconception_examples:
+                mw = content_words(m)
+                for sent in sentences:
+                    if len(_hits(mw, content_words(sent))) >= 2:
+                        status, excerpt = "misconception", sent
+                        break
+                if excerpt:
+                    break
+            if status == "not_demonstrated":
+                best: tuple[int, str] | None = None
+                for sent in sentences:
+                    n = len(_hits(keywords[c.id], content_words(sent)))
+                    if n and (best is None or n > best[0]):
+                        best = (n, sent)
+                if best:
+                    status = "supported" if best[0] >= 2 else "partial"
+                    excerpt = best[1]
+            score += {"supported": 2, "partial": 1}.get(status, 0)
+            concepts.append(
+                ConceptResult(concept_id=c.id, status=status, evidence_excerpt=excerpt)  # type: ignore[arg-type]
+            )
+        ratio = score / (2 * len(inp.concepts))
+        band = (
+            "exploring"
+            if ratio == 0
+            else "foundational"
+            if ratio < 0.3
+            else "applied"
+            if ratio < 0.55
+            else "advanced"
+            if ratio < 0.8
+            else "expert_like"
+        )
+        results.append(
+            AnswerResult(
+                answer_id=a.id,
+                band=band,  # type: ignore[arg-type]
+                concepts=concepts,
+                uncertainty="Offline keyword heuristic, not a model judgement",
+            )
+        )
+    return AssessOutput(
+        snapshot_id=inp.snapshot_id, rubric_version=inp.rubric_version, assessments=results
+    )

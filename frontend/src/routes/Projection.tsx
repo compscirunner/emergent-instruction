@@ -62,6 +62,7 @@ export function Projection() {
         </div>
       );
       break;
+    case "SCAN":
     case "CURATE":
       body = (
         <div className="proj-phase">

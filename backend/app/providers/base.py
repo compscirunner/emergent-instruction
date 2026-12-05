@@ -47,6 +47,14 @@ class TutorContext(BaseModel):
     tutor_turns_used: int
     max_turns: int
     remaining_seconds: int
+    focus: TutorFocus | None = None
+
+
+class TutorFocus(BaseModel):
+    """Guidance from the student's OWN assessment only (never peers')."""
+
+    demonstrated: list[str] = Field(default_factory=list)
+    to_explore: list[str] = Field(default_factory=list)
 
 
 class TutorOutput(BaseModel):
@@ -161,11 +169,64 @@ class CuratorOutput(BaseModel):
     presenter_cue: str = Field(default="", max_length=300)
 
 
+# ---------------- Assessor (CR-001 §10) ----------------
+
+AssessBand = Literal[
+    "exploring", "foundational", "applied", "advanced", "expert_like", "unassessed"
+]
+AssessStatus = Literal["supported", "partial", "misconception", "not_demonstrated", "uncertain"]
+
+
+class RubricConcept(BaseModel):
+    id: str
+    description: str
+    evidence: str
+    misconception_examples: list[str] = Field(default_factory=list)
+
+
+class AnswerToAssess(BaseModel):
+    id: str  # anonymous snapshot-local id, e.g. "a4"
+    text: str
+
+
+class AssessInput(BaseModel):
+    snapshot_id: str
+    rubric_version: int
+    question: str
+    concepts: list[RubricConcept]
+    reference_explanation: str | None = None
+    answers: list[AnswerToAssess]
+
+
+class ConceptResult(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    concept_id: str = Field(max_length=64)
+    status: AssessStatus
+    evidence_excerpt: str | None = Field(default=None, max_length=300)
+
+
+class AnswerResult(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    answer_id: str = Field(max_length=32)
+    band: AssessBand
+    concepts: list[ConceptResult] = Field(default_factory=list, max_length=20)
+    uncertainty: str | None = Field(default=None, max_length=300)
+
+
+class AssessOutput(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    snapshot_id: str
+    rubric_version: int
+    assessments: list[AnswerResult] = Field(max_length=50)
+
+
 class Provider(Protocol):
     name: str
 
     async def tutor(self, ctx: TutorContext, timeout: float) -> tuple[TutorOutput, Usage]: ...
 
     async def curate(self, inp: CuratorInput, timeout: float) -> tuple[CuratorOutput, Usage]: ...
+
+    async def assess(self, inp: AssessInput, timeout: float) -> tuple[AssessOutput, Usage]: ...
 
     async def aclose(self) -> None: ...

@@ -44,6 +44,7 @@ export const PHASE_LABEL: Record<Phase, string> = {
   LOBBY: "Lobby",
   PRESENTING: "Presenting",
   THINK: "Think alone",
+  SCAN: "Mapping the room",
   DIALOGUE: "Dialogue",
   REVISE: "Revise",
   CURATE: "Preparing discussion",

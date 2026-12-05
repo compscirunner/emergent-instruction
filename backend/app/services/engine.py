@@ -27,6 +27,7 @@ from app.db.models import (
     CurriculumProgress,
     DialogueTurn,
     Event,
+    KnowledgeSnapshot,
     LessonVersion,
     OpenQuestion,
     Participant,
@@ -37,10 +38,18 @@ from app.db.models import (
     UsageRecord,
 )
 from app.db.session import Database
+from app.domain.knowledge import BAND_LABELS, median_band, reveal_content
 from app.domain.lesson import Lesson, Node
 from app.domain.phases import TIMED_PHASES, Phase
 from app.domain.slides import validate_slide
-from app.providers.base import Provider, ProviderError, TutorContext, TutorTurn, Usage
+from app.providers.base import (
+    Provider,
+    ProviderError,
+    TutorContext,
+    TutorFocus,
+    TutorTurn,
+    Usage,
+)
 from app.services.auth import hash_token, new_code, new_id, new_token
 from app.services.curation import (
     CurationRejected,
@@ -55,6 +64,17 @@ from app.services.curation import (
     stable_order,
 )
 from app.services.hub import Hub
+from app.services.knowledge import (
+    BATCH_SIZE,
+    PROMPT_VERSION,
+    AssessmentRejected,
+    ValidatedAnswer,
+    load_assessed,
+    own_focus,
+    persist,
+)
+from app.services.knowledge import build_input as build_assess_input
+from app.services.knowledge import validate as validate_assessment
 
 log = logging.getLogger(__name__)
 
@@ -83,6 +103,8 @@ class Effects:
     events: list[tuple[dict[str, Any], set[str] | None, str | None]] = field(default_factory=list)
     start_curation: str | None = None  # snapshot id
     cancel_curation: bool = False
+    start_scan: str | None = None  # knowledge snapshot id
+    cancel_scan: bool = False
     deactivate: bool = False
 
     def emit(
@@ -111,6 +133,7 @@ class Engine:
         self._locks: dict[str, asyncio.Lock] = {}
         self._lessons: dict[str, Lesson] = {}
         self._curations: dict[str, asyncio.Task[None]] = {}
+        self._scans: dict[str, asyncio.Task[None]] = {}
         self._pending_tutor: set[str] = set()
         self._ai_sem: asyncio.Semaphore | None = None
         self.active: set[str] = set()
@@ -173,6 +196,7 @@ class Engine:
         p = lesson.policy
         return {
             Phase.THINK: p.think_seconds,
+            Phase.SCAN: p.scan_seconds,
             Phase.DIALOGUE: p.dialogue_seconds,
             Phase.REVISE: p.revise_seconds,
             Phase.CURATE: p.curate_seconds,
@@ -197,15 +221,23 @@ class Engine:
             self._curations[room_id] = asyncio.create_task(
                 self._run_curation(room_id, eff.start_curation)
             )
+        if eff.cancel_scan or eff.deactivate:
+            scan = self._scans.pop(room_id, None)
+            if scan and not scan.done():
+                scan.cancel()
+        if eff.start_scan:
+            self._scans[room_id] = asyncio.create_task(self._run_scan(room_id, eff.start_scan))
         if eff.deactivate:
             self.active.discard(room_id)
         for event, roles, pid in eff.events:
             await self.hub.publish(room_id, event, roles=roles, participant_id=pid)
 
     async def wait_idle(self) -> None:
-        """Await outstanding curation tasks (tests, graceful shutdown)."""
-        tasks = [t for t in self._curations.values() if not t.done()]
-        if tasks:
+        """Await outstanding background tasks (tests, graceful shutdown)."""
+        for _ in range(5):  # a finished scan may lead to more work; settle a few times
+            tasks = [t for t in [*self._curations.values(), *self._scans.values()] if not t.done()]
+            if not tasks:
+                return
             await asyncio.gather(*tasks, return_exceptions=True)
 
     # ------------------------------------------------------------------ rooms
@@ -249,7 +281,12 @@ class Engine:
         }
 
     async def join(
-        self, code: str, alias: str, ai_consent: bool, share_consent: bool
+        self,
+        code: str,
+        alias: str,
+        ai_consent: bool,
+        share_consent: bool,
+        aggregate_consent: bool = True,
     ) -> dict[str, str]:
         code = code.strip().upper()
         with self.db.session() as s:
@@ -274,6 +311,7 @@ class Engine:
                     token_hash=hash_token(token),
                     ai_consent=ai_consent,
                     share_consent=share_consent,
+                    aggregate_consent=aggregate_consent,
                     joined_at=self.clock(),
                 )
                 s.add(p)
@@ -284,9 +322,10 @@ class Engine:
 
     async def delete_room(self, room_id: str) -> None:
         async with self.lock(room_id):
-            task = self._curations.pop(room_id, None)
-            if task:
-                task.cancel()
+            for tasks in (self._curations, self._scans):
+                task = tasks.pop(room_id, None)
+                if task:
+                    task.cancel()
             with self.db.session() as s:
                 room = self._room(s, room_id)
                 s.delete(room)
@@ -439,6 +478,13 @@ class Engine:
     ) -> None:
         for c in self._deck(s, room.id, "candidate"):
             c.status = "discarded"
+        reveal = self._reveal_draft(s, room, rnd)
+        if reveal is not None:
+            # CR-001 §8: the reveal opens DISCUSSION, so no extra handoff is needed.
+            drafts = [reveal, *drafts]
+            cue = "Open with the knowledge reveal. " + (
+                cue or (drafts[1].presenter_notes if len(drafts) > 1 else "") or ""
+            )
         self._add_slides(s, room, drafts, "candidate", rnd.id, rnd.snapshot_id)
         rnd.curation_source = source
         lesson = self.lesson(room)
@@ -446,7 +492,9 @@ class Engine:
         room.recommended_node_id = next_node or recommend_next(
             lesson, node, self._covered(s, room.id)
         )
-        room.presenter_cue = cue or drafts[0].presenter_notes if drafts else None
+        room.presenter_cue = (cue or (drafts[0].presenter_notes if drafts else None) or "")[
+            :300
+        ] or None
         eff.emit({"type": "slides_ready"}, INSTRUCTOR)
 
     def _fallback_to_ready(self, s: Session, room: Room, eff: Effects, reason: str | None) -> None:
@@ -514,6 +562,14 @@ class Engine:
         self._set_phase(s, room, Phase.THINK, eff)
 
     def _after_think(self, s: Session, room: Room, eff: Effects) -> None:
+        lesson = self.lesson(room)
+        scan = lesson.node(room.node_id).knowledge_scan
+        if scan is not None and scan.enabled and lesson.policy.knowledge_scan_enabled:
+            self._enter_scan(s, room, eff)
+        else:
+            self._to_dialogue_or_revise(s, room, eff)
+
+    def _to_dialogue_or_revise(self, s: Session, room: Room, eff: Effects) -> None:
         rnd = s.get(Round, room.round_id)
         assert rnd is not None
         consenting = s.scalar(
@@ -525,6 +581,211 @@ class Engine:
             self._set_phase(s, room, Phase.DIALOGUE, eff)
         else:
             self._set_phase(s, room, Phase.REVISE, eff)
+
+    # ------------------------------------------------------------------ knowledge scan
+    def _enter_scan(self, s: Session, room: Room, eff: Effects) -> None:
+        """Freeze independent-phase answers and assess them (CR-001 §4.1, §8)."""
+        rnd = s.get(Round, room.round_id)
+        assert rnd is not None
+        lesson = self.lesson(room)
+        node = lesson.node(room.node_id)
+        scan = node.knowledge_scan
+        assert scan is not None
+        eligible = self._eligible(rnd)
+        responses = self._responses(s, rnd)
+        people = {
+            p.id: p for p in s.scalars(select(Participant).where(Participant.id.in_(eligible)))
+        }
+        ks_id = new_id()
+        answers: list[dict[str, str]] = []
+        counts = {
+            "eligible": len(eligible),
+            "submitted": 0,
+            "abstained": 0,
+            "missing": 0,
+            "ai_opt_out": 0,
+        }
+        for pid in stable_order(ks_id, eligible):
+            r, p = responses.get(pid), people.get(pid)
+            if r is None or p is None or r.initial_status != "submitted":
+                # abstained, draft-only or absent: never scored, reported separately
+                key = (
+                    "abstained" if r is not None and r.initial_status == "abstained" else "missing"
+                )
+                counts[key] += 1
+                continue
+            counts["submitted"] += 1
+            entry = {
+                "answer_id": f"a{len(answers) + 1}",
+                "participant_id": pid,
+                "text": r.initial_text,
+            }
+            if not p.ai_consent:
+                entry["exclude"] = "ai_opt_out"  # never sent to the model
+                counts["ai_opt_out"] += 1
+            answers.append(entry)
+        ks = KnowledgeSnapshot(
+            id=ks_id,
+            room_id=room.id,
+            round_id=rnd.id,
+            stage="initial",
+            rubric_version=scan.rubric_version,
+            rubric_json=scan.model_dump_json(),
+            status="pending",
+            answers_json=json.dumps(answers),
+            counts_json=json.dumps(counts),
+            prompt_version=PROMPT_VERSION,
+            created_at=self.clock(),
+        )
+        s.add(ks)
+        rnd.knowledge_snapshot_id = ks_id
+        if self.provider is None or not any("exclude" not in a for a in answers):
+            ks.status = "unavailable"
+            ks.completed_at = self.clock()
+            s.flush()
+            persist(s, ks, {}, {}, "")
+            self._to_dialogue_or_revise(s, room, eff)
+            return
+        self._set_phase(s, room, Phase.SCAN, eff)
+        eff.start_scan = ks_id
+
+    def _leave_scan(self, s: Session, room: Room, eff: Effects) -> None:
+        self._to_dialogue_or_revise(s, room, eff)
+        eff.cancel_scan = True
+
+    async def _assess_batch(
+        self, ks_id: str, question: str, scan: Any, batch: list[dict[str, str]], timeout: float
+    ) -> tuple[dict[str, ValidatedAnswer], Usage, str, int]:
+        assert self.provider is not None
+        started = time.monotonic()
+        usage = Usage(provider=self.provider.name, model="")
+        texts = {a["answer_id"]: a["text"] for a in batch}
+        inp = build_assess_input(ks_id, question, scan, list(texts.items()))
+        try:
+            async with self.ai_sem:
+                out, usage = await asyncio.wait_for(
+                    self.provider.assess(inp, timeout=timeout), timeout=timeout + 0.5
+                )
+            validated = validate_assessment(out, ks_id, scan, texts)
+            status = "ok"
+        except (ProviderError, AssessmentRejected, ValidationError, TimeoutError) as exc:
+            log.warning("assessment batch failed: %s", _describe(exc))
+            validated = {}
+            status = getattr(exc, "status", "invalid")
+        return validated, usage, status, int((time.monotonic() - started) * 1000)
+
+    async def _run_scan(self, room_id: str, ks_id: str) -> None:
+        assert self.provider is not None
+        with self.db.session() as s:
+            room = s.get(Room, room_id)
+            ks = s.get(KnowledgeSnapshot, ks_id)
+            if room is None or ks is None or ks.status != "pending":
+                return
+            node = self.lesson(room).node(room.node_id)
+            scan = node.knowledge_scan
+            todo = [a for a in json.loads(ks.answers_json) if "exclude" not in a]
+            remaining = max(1.0, (room.deadline or self.clock() + 20) - self.clock())
+        batches = [todo[i : i + BATCH_SIZE] for i in range(0, len(todo), BATCH_SIZE)]
+        tasks = [
+            asyncio.create_task(
+                self._assess_batch(ks_id, node.question or node.title, scan, b, remaining)
+            )
+            for b in batches
+        ]
+        done, pending = await asyncio.wait(tasks, timeout=max(0.5, remaining - 0.25))
+        for t in pending:
+            t.cancel()
+        validated: dict[str, ValidatedAnswer] = {}
+        failures: dict[str, str] = {}
+        usages: list[tuple[Usage, str, int]] = []
+        for batch, task in zip(batches, tasks, strict=True):
+            if task in done and not task.cancelled() and task.exception() is None:
+                v, usage, status, latency = task.result()
+                usages.append((usage, status, latency))
+                validated.update(v)
+                for a in batch:
+                    if a["answer_id"] not in v:
+                        failures[a["answer_id"]] = "invalid_output" if status != "ok" else "skipped"
+            else:
+                for a in batch:
+                    failures[a["answer_id"]] = "timeout"
+
+        eff = Effects()
+        async with self.lock(room_id):
+            with self.db.session() as s:
+                room_obj = s.get(Room, room_id)
+                ks_obj = s.get(KnowledgeSnapshot, ks_id)
+                if room_obj is None or ks_obj is None:
+                    return
+                room, ks = room_obj, ks_obj
+                for usage, status, latency in usages:
+                    self._record_usage(s, room, "assessor", usage, status, latency)
+                if ks.status not in ("pending", "timeout"):
+                    log.info("discarding assessments for skipped scan %s", ks_id)
+                    return
+                late = ks.status == "timeout"
+                provenance = f"{self.provider.name}:{usages[0][0].model}" if usages else ""
+                persist(s, ks, validated, failures, provenance[:120])
+                ks.status = (
+                    "complete"
+                    if len(validated) == len(todo)
+                    else "partial"
+                    if validated
+                    else "unavailable"
+                )
+                ks.completed_at = self.clock()
+                ks.provenance = provenance[:120] or None
+                counts = json.loads(ks.counts_json)
+                counts.update(assessed=len(validated), failed=len(todo) - len(validated), late=late)
+                ks.counts_json = json.dumps(counts)
+                eff.emit({"type": "knowledge_ready"}, INSTRUCTOR)
+                if ks.status == "unavailable" and not room.degraded:
+                    room.degraded = "Knowledge scan unavailable; continuing without it"
+                    eff.emit({"type": "degraded"}, INSTRUCTOR)
+                rnd = s.get(Round, room.round_id) if room.round_id else None
+                if (
+                    room.phase == Phase.SCAN
+                    and not room.paused
+                    and rnd is not None
+                    and rnd.knowledge_snapshot_id == ks_id
+                ):
+                    self._to_dialogue_or_revise(s, room, eff)
+        self._scans.pop(room_id, None)
+        await self._apply(room_id, eff)
+
+    def _reveal_draft(self, s: Session, room: Room, rnd: Round) -> SlideDraft | None:
+        if not rnd.knowledge_snapshot_id:
+            return None
+        ks = s.get(KnowledgeSnapshot, rnd.knowledge_snapshot_id)
+        lesson = self.lesson(room)
+        node = lesson.node(rnd.node_id)
+        scan = node.knowledge_scan
+        if ks is None or scan is None or not scan.reveal_enabled:
+            return None
+        if ks.status not in ("complete", "partial"):
+            return None
+        answers = load_assessed(s, ks)
+        if not answers:
+            return None
+        content = validate_slide(
+            reveal_content(
+                title=node.title,
+                question=node.question or "",
+                concepts=scan.concepts,
+                answers=answers,
+                policy=lesson.policy,
+            )
+        )
+        counts = json.loads(ks.counts_json)
+        typical = median_band(answers)
+        label = BAND_LABELS[lesson.policy.band_labels].get(typical or "", "n/a")
+        notes = (
+            f"Provisional, answer-level, from {len(answers)} assessed of "
+            f"{counts.get('submitted', 0)} submitted answers"
+            f"{' (partial scan)' if ks.status == 'partial' else ''}. "
+            f"Typical answer: {label}. Pitch the discussion there, then deepen."
+        )
+        return SlideDraft(content, notes[:300], [], "knowledge_scan")
 
     def _enter_curate(self, s: Session, room: Room, eff: Effects) -> None:
         rnd = s.get(Round, room.round_id)
@@ -736,10 +997,17 @@ class Engine:
                 self._bump(s, room, "extended", eff, {"seconds": secs})
             case "advance":
                 need(
-                    Phase.THINK, Phase.DIALOGUE, Phase.REVISE, Phase.CURATE, Phase.DISCUSSION_READY
+                    Phase.THINK,
+                    Phase.SCAN,
+                    Phase.DIALOGUE,
+                    Phase.REVISE,
+                    Phase.CURATE,
+                    Phase.DISCUSSION_READY,
                 )
                 if phase == Phase.THINK:
                     self._after_think(s, room, eff)
+                elif phase == Phase.SCAN:
+                    self._skip_scan(s, room, eff)
                 elif phase == Phase.DIALOGUE:
                     self._set_phase(s, room, Phase.REVISE, eff)
                 elif phase == Phase.REVISE:
@@ -749,8 +1017,10 @@ class Engine:
                 else:
                     self._start_discussion(s, room, eff)
             case "skip_ai":
-                need(Phase.THINK, Phase.DIALOGUE, Phase.CURATE, Phase.DISCUSSION_READY)
-                if phase in (Phase.THINK, Phase.DIALOGUE):
+                need(Phase.THINK, Phase.SCAN, Phase.DIALOGUE, Phase.CURATE, Phase.DISCUSSION_READY)
+                if phase == Phase.SCAN:
+                    self._skip_scan(s, room, eff)
+                elif phase in (Phase.THINK, Phase.DIALOGUE):
                     self._set_phase(s, room, Phase.REVISE, eff)
                 elif phase == Phase.CURATE:
                     self._fallback_to_ready(s, room, eff, None)
@@ -779,6 +1049,21 @@ class Engine:
                 self._bump(s, room, "ended", eff)
                 eff.cancel_curation = True
                 eff.deactivate = True
+            case "dismiss_knowledge":
+                rnd = s.get(Round, room.round_id) if room.round_id else None
+                ks = (
+                    s.get(KnowledgeSnapshot, rnd.knowledge_snapshot_id)
+                    if rnd and rnd.knowledge_snapshot_id
+                    else None
+                )
+                if ks is None:
+                    raise ApiError(409, "no_knowledge_scan")
+                ks.status = "dismissed"
+                for c in self._deck(s, room.id, "candidate"):
+                    if c.type == "knowledge_reveal":
+                        c.status = "discarded"  # unpublished only; shown slides stay frozen
+                self._bump(s, room, "knowledge_dismissed", eff)
+                eff.emit({"type": "slides_ready"}, INSTRUCTOR)
             case "dismiss_help":
                 p = s.get(Participant, str(args.get("participant_id", "")))
                 if p is None or p.room_id != room.id:
@@ -787,6 +1072,17 @@ class Engine:
                 eff.emit({"type": "help_changed"}, INSTRUCTOR)
             case _:
                 raise ApiError(400, "unknown_command")
+
+    def _skip_scan(self, s: Session, room: Room, eff: Effects) -> None:
+        rnd = s.get(Round, room.round_id) if room.round_id else None
+        ks = (
+            s.get(KnowledgeSnapshot, rnd.knowledge_snapshot_id)
+            if rnd and rnd.knowledge_snapshot_id
+            else None
+        )
+        if ks is not None and ks.status == "pending":
+            ks.status = "skipped"
+        self._leave_scan(s, room, eff)
 
     def _start_discussion(self, s: Session, room: Room, eff: Effects) -> None:
         cands = self._deck(s, room.id, "candidate")
@@ -825,9 +1121,34 @@ class Engine:
                         self._fallback_to_ready(
                             s, room, eff, "Curator took too long; using simple slides"
                         )
+                elif phase == Phase.SCAN:
+                    ks = (
+                        s.get(KnowledgeSnapshot, rnd.knowledge_snapshot_id)
+                        if rnd.knowledge_snapshot_id
+                        else None
+                    )
+                    if ks is None or ks.status != "pending":
+                        self._leave_scan(s, room, eff)  # e.g. finished while paused
+                    elif due:
+                        # Never hold the class for the AI; late results may still land.
+                        ks.status = "timeout"
+                        room.degraded = "Knowledge scan ran out of time; continuing"
+                        eff.emit({"type": "degraded"}, INSTRUCTOR)
+                        self._to_dialogue_or_revise(s, room, eff)
                 else:
                     resp = self._responses(s, rnd)
-                    rs = [resp[p] for p in self._eligible(rnd) if p in resp]
+                    facilitators = set(
+                        s.scalars(
+                            select(Participant.id).where(
+                                Participant.id.in_(self._eligible(rnd)),
+                                Participant.is_facilitator.is_(True),
+                            )
+                        )
+                    )
+                    # The facilitator may answer too, but never holds the room up (CR1-01).
+                    rs = [
+                        resp[p] for p in self._eligible(rnd) if p in resp and p not in facilitators
+                    ]
                     if phase == Phase.THINK:
                         done = all(r.initial_status != "draft" for r in rs)
                         if due or (done and elapsed >= self.settings.min_think_seconds):
@@ -939,13 +1260,60 @@ class Engine:
                 p.help_requested_at = self.clock() if on else None
         await self.hub.publish(room_id, {"type": "help_requested"}, roles=INSTRUCTOR)
 
-    async def set_consent(self, room_id: str, pid: str, ai: bool, share: bool) -> None:
+    async def set_consent(
+        self, room_id: str, pid: str, ai: bool, share: bool, aggregate: bool = True
+    ) -> None:
         async with self.lock(room_id):
             with self.db.session() as s:
                 p = s.get(Participant, pid)
                 assert p is not None
-                p.ai_consent, p.share_consent = ai, share
+                p.ai_consent, p.share_consent, p.aggregate_consent = ai, share, aggregate
+                # Withdrawal applies to anything not yet shown: rebuild an unpublished reveal.
+                room = s.get(Room, room_id)
+                rnd = s.get(Round, room.round_id) if room and room.round_id else None
+                if room is not None and rnd is not None:
+                    for c in self._deck(s, room.id, "candidate"):
+                        if c.type == "knowledge_reveal":
+                            draft = self._reveal_draft(s, room, rnd)
+                            if draft is None:
+                                c.status = "discarded"
+                            else:
+                                c.content_json = json.dumps(draft.content)
+                                c.presenter_notes = draft.presenter_notes
         await self.hub.publish(room_id, {"type": "progress_changed"}, roles=INSTRUCTOR)
+
+    async def facilitator_participant(self, room_id: str) -> dict[str, str]:
+        """CR1-01: a participant identity linked to the facilitator (one per room)."""
+        async with self.lock(room_id):
+            with self.db.session() as s:
+                room = self._room(s, room_id)
+                if room.phase == Phase.ENDED:
+                    raise ApiError(409, "room_ended")
+                token = new_token()
+                p = s.scalar(
+                    select(Participant).where(
+                        Participant.room_id == room_id, Participant.is_facilitator.is_(True)
+                    )
+                )
+                if p is None:
+                    p = Participant(
+                        id=new_id(),
+                        room_id=room_id,
+                        alias="Facilitator",
+                        token_hash=hash_token(token),
+                        ai_consent=True,
+                        share_consent=True,
+                        aggregate_consent=True,
+                        is_facilitator=True,
+                        joined_at=self.clock(),
+                    )
+                    s.add(p)
+                else:  # re-issue: the old token stops working
+                    p.token_hash = hash_token(token)
+                    p.withdrawn = False
+                pid = p.id
+        await self.hub.publish(room_id, {"type": "progress_changed"}, roles=INSTRUCTOR)
+        return {"participant_id": pid, "token": token}
 
     async def withdraw(self, room_id: str, pid: str) -> None:
         async with self.lock(room_id):
@@ -956,6 +1324,15 @@ class Engine:
         await self.hub.publish(room_id, {"type": "progress_changed"}, roles=INSTRUCTOR)
 
     # ------------------------------------------------------------------ tutor
+    def _focus(self, s: Session, rnd: Round, pid: str, node: Node) -> TutorFocus | None:
+        if not rnd.knowledge_snapshot_id or node.knowledge_scan is None:
+            return None
+        ks = s.get(KnowledgeSnapshot, rnd.knowledge_snapshot_id)
+        if ks is None or ks.status in ("dismissed", "skipped"):
+            return None
+        f = own_focus(s, ks, pid, node.knowledge_scan)
+        return TutorFocus(demonstrated=f[0], to_explore=f[1]) if f else None
+
     async def dialogue(
         self, room_id: str, pid: str, round_id: str, request_id: str, message: str
     ) -> dict[str, Any]:
@@ -1035,6 +1412,7 @@ class Engine:
                     ],
                     tutor_turns_used=tutor_used,
                     max_turns=lesson.policy.max_tutor_turns,
+                    focus=self._focus(s, rnd, pid, node),
                     remaining_seconds=int(max(0, (room.deadline or self.clock()) - self.clock())),
                 )
                 self._pending_tutor.add(pending_key)

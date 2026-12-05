@@ -16,6 +16,29 @@ nodes:
     expected_misconceptions:
       - Equal motor commands always produce straight travel.
     next: [feedback, traction]
+    knowledge_scan:
+      enabled: true
+      rubric_version: 1
+      concepts:
+        - id: measurement
+          description: Measuring actual robot motion
+          evidence: Describes a sensor or observation of actual movement.
+        - id: comparison
+          description: Comparing motion with a desired state
+          evidence: Explains the difference between intended and observed motion.
+        - id: correction
+          description: Adjusting actuation based on measured error
+          evidence: Connects a corrective action to observed deviation.
+        - id: disturbance
+          description: External disturbances and uncertainty
+          evidence: Identifies why equal motor commands may not yield equal motion.
+          misconception_examples:
+            - Equal motor commands always produce straight travel.
+      reference_explanation: >
+        Feedback uses a measurement of actual motion, compares it with a target,
+        and adjusts control inputs; external disturbances can change the result.
+      comparator_enabled: false
+      reveal_enabled: true
   - id: traction
     type: exploration
     title: What if the wheels slip?
@@ -38,3 +61,8 @@ policy:
   curate_seconds: 30
   max_tutor_turns: 5
   exploration_budget_seconds: 600
+  knowledge_scan_enabled: true
+  scan_seconds: 20
+  band_labels: playful
+  min_public_group_size: 5
+  min_public_band_count: 3

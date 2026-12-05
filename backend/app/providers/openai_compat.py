@@ -18,6 +18,8 @@ import httpx
 from pydantic import BaseModel, ValidationError
 
 from app.providers.base import (
+    AssessInput,
+    AssessOutput,
     CuratorInput,
     CuratorOutput,
     ProviderError,
@@ -25,7 +27,7 @@ from app.providers.base import (
     TutorOutput,
     Usage,
 )
-from app.providers.prompts import CURATOR_SYSTEM, TUTOR_SYSTEM
+from app.providers.prompts import ASSESSOR_SYSTEM, CURATOR_SYSTEM, TUTOR_SYSTEM
 
 log = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
@@ -42,6 +44,7 @@ class OpenAICompatProvider:
         tutor_model: str,
         curator_model: str,
         max_output_tokens: int = 700,
+        assessor_model: str | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         if not tutor_model or not curator_model:
@@ -54,6 +57,7 @@ class OpenAICompatProvider:
         )
         self.tutor_model = tutor_model
         self.curator_model = curator_model
+        self.assessor_model = assessor_model or curator_model
         self.max_output_tokens = max_output_tokens
 
     async def aclose(self) -> None:
@@ -88,8 +92,36 @@ class OpenAICompatProvider:
         ]
         return await self._structured(self.curator_model, messages, CuratorOutput, timeout)
 
+    async def assess(self, inp: AssessInput, timeout: float) -> tuple[AssessOutput, Usage]:
+        payload = inp.model_dump(exclude={"answers"})
+        answers = [a.model_dump() for a in inp.answers]
+        messages = [
+            {"role": "system", "content": ASSESSOR_SYSTEM},
+            {
+                "role": "user",
+                "content": "Rubric and question:\n"
+                + json.dumps(payload)
+                + "\n<answers>\n"
+                + json.dumps(answers)
+                + "\n</answers>",
+            },
+        ]
+        # Per-answer JSON for a whole batch is much larger than a tutor turn.
+        return await self._structured(
+            self.assessor_model,
+            messages,
+            AssessOutput,
+            timeout,
+            max_tokens=max(self.max_output_tokens, 250 * len(inp.answers) + 200),
+        )
+
     async def _structured(
-        self, model: str, messages: list[dict[str, str]], schema: type[T], timeout: float
+        self,
+        model: str,
+        messages: list[dict[str, str]],
+        schema: type[T],
+        timeout: float,
+        max_tokens: int | None = None,
     ) -> tuple[T, Usage]:
         deadline = time.monotonic() + timeout
         usage = Usage(provider=self.name, model=model)
@@ -106,7 +138,7 @@ class OpenAICompatProvider:
                     json={
                         "model": model,
                         "messages": messages,
-                        "max_tokens": self.max_output_tokens,
+                        "max_tokens": max_tokens or self.max_output_tokens,
                         "temperature": 0.4,
                         "response_format": {"type": "json_object"},
                     },

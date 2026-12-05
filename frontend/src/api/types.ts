@@ -4,6 +4,7 @@ export type Phase =
   | "LOBBY"
   | "PRESENTING"
   | "THINK"
+  | "SCAN"
   | "DIALOGUE"
   | "REVISE"
   | "CURATE"
@@ -37,7 +38,37 @@ export type SlideContent =
       uncertainties?: string[];
       steps?: string[];
     })
-  | (SlideBase & { type: "summary"; points: string[] });
+  | (SlideBase & { type: "summary"; points: string[] })
+  | (SlideBase & {
+      type: "knowledge_reveal";
+      question: string;
+      total: number;
+      bands: { label: string; count: number }[];
+      concepts: { label: string; status: PublicConceptStatus }[];
+      coverage?: { demonstrated: number; total: number } | null;
+      prompt: string;
+    });
+
+export type PublicConceptStatus = "demonstrated" | "partial" | "mixed" | "worth_testing" | "open";
+
+export interface KnowledgeState {
+  status: "pending" | "complete" | "partial" | "unavailable" | "timeout" | "skipped" | "dismissed";
+  rubric_version: number;
+  provenance: string | null;
+  counts: Record<string, number | boolean>;
+  assessed?: number;
+  public_count: number;
+  coverage: { demonstrated: number; total: number } | null;
+  bands: { band: string; label: string; count: number }[];
+  typical_band: string | null;
+  concepts: {
+    id: string;
+    description: string;
+    counts: Record<string, number>;
+    public_status: PublicConceptStatus;
+  }[];
+  caveat: string;
+}
 
 export interface RoomCommon {
   id: string;
@@ -92,6 +123,7 @@ export interface InstructorSnapshot {
   open_questions: string[];
   degraded: string | null;
   usage: { tokens_used: number; budget: number };
+  knowledge: KnowledgeState | null;
 }
 
 export interface DialogueTurn {
@@ -123,6 +155,8 @@ export interface ParticipantSnapshot {
     alias: string;
     ai_consent: boolean;
     share_consent: boolean;
+    aggregate_consent: boolean;
+    is_facilitator: boolean;
     help_requested: boolean;
   };
   slide: PublicSlide | null;
@@ -158,4 +192,5 @@ export type CommandType =
   | "prev_slide"
   | "goto_node"
   | "end"
+  | "dismiss_knowledge"
   | "dismiss_help";

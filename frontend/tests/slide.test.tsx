@@ -50,3 +50,50 @@ describe("formatSeconds", () => {
     expect(formatSeconds(-3)).toBe("0:00");
   });
 });
+
+describe("knowledge reveal slide", () => {
+  it("renders bands, concept text status and coverage without colour-only meaning", () => {
+    render(
+      <SlideView
+        content={{
+          type: "knowledge_reveal",
+          title: "What we know: Motion",
+          question: "How does it know?",
+          total: 7,
+          bands: [
+            { label: "Fresh explorer – Competent builder", count: 4 },
+            { label: "Seasoned problem-solver – Resident wizard", count: 3 },
+          ],
+          concepts: [
+            { label: "Measuring actual robot motion", status: "demonstrated" },
+            { label: "External disturbances", status: "mixed" },
+          ],
+          coverage: { demonstrated: 1, total: 2 },
+          prompt: "Which of these ideas could someone here explain?",
+          note: "Anonymous and provisional",
+        }}
+      />,
+    );
+    expect(screen.getByText("Fresh explorer – Competent builder")).toBeInTheDocument();
+    expect(screen.getByText("Mixed: let's test it")).toBeInTheDocument();
+    expect(screen.getByText(/1 of 2 key ideas/)).toBeInTheDocument();
+  });
+
+  it("small-group reveal shows no breakdown", () => {
+    const { container } = render(
+      <SlideView
+        content={{
+          type: "knowledge_reveal",
+          title: "What we know",
+          question: "Q",
+          total: 3,
+          bands: [],
+          concepts: [],
+          prompt: "Let's hear a few ideas aloud.",
+        }}
+      />,
+    );
+    expect(container.querySelector("ul")).toBeNull();
+    expect(container.textContent).toContain("Let's hear a few ideas aloud.");
+  });
+});

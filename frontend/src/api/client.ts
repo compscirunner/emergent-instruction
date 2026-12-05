@@ -79,10 +79,28 @@ export const api = {
     request<CreatedRoom>("POST", "/api/rooms", {
       body: { lesson_key: lessonKey, instructor_key: instructorKey || null },
     }),
-  join: (code: string, alias: string, aiConsent: boolean, shareConsent: boolean) =>
+  join: (
+    code: string,
+    alias: string,
+    aiConsent: boolean,
+    shareConsent: boolean,
+    aggregateConsent = true,
+  ) =>
     request<Joined>("POST", "/api/join", {
-      body: { code, alias, ai_consent: aiConsent, share_consent: shareConsent },
+      body: {
+        code,
+        alias,
+        ai_consent: aiConsent,
+        share_consent: shareConsent,
+        aggregate_consent: aggregateConsent,
+      },
     }),
+  facilitatorParticipant: (roomId: string, token: string) =>
+    request<{ participant_id: string; token: string }>(
+      "POST",
+      `/api/rooms/${roomId}/facilitator/participant`,
+      { token },
+    ),
   snapshot: <T extends Snapshot>(roomId: string, token: string) =>
     request<T>("GET", `/api/rooms/${roomId}/snapshot`, { token }),
   command: (
@@ -109,10 +127,10 @@ export const api = {
     ),
   help: (roomId: string, token: string, on: boolean) =>
     request<void>("POST", `/api/rooms/${roomId}/me/help`, { token, body: { on } }),
-  consent: (roomId: string, token: string, ai: boolean, share: boolean) =>
+  consent: (roomId: string, token: string, ai: boolean, share: boolean, aggregate = true) =>
     request<void>("POST", `/api/rooms/${roomId}/me/consent`, {
       token,
-      body: { ai_consent: ai, share_consent: share },
+      body: { ai_consent: ai, share_consent: share, aggregate_consent: aggregate },
     }),
   exportRoom: (roomId: string, token: string) =>
     request<unknown>("GET", `/api/rooms/${roomId}/export`, { token }),

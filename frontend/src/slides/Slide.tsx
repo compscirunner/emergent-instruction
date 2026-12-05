@@ -43,6 +43,15 @@ const KIND: Record<SlideContent["type"], string> = {
   experiment: "Experiment",
   exploration: "Open exploration",
   summary: "Summary",
+  knowledge_reveal: "What the room knows",
+};
+
+const STATUS_TEXT: Record<string, string> = {
+  demonstrated: "Someone here can explain this",
+  partial: "Partly there",
+  mixed: "Mixed: let's test it",
+  worth_testing: "Worth testing",
+  open: "Still open",
 };
 
 export function SlideView({ content, size = "full" }: { content: SlideContent; size?: "full" | "thumb" }) {
@@ -97,6 +106,41 @@ export function SlideView({ content, size = "full" }: { content: SlideContent; s
         </>
       );
       break;
+    case "knowledge_reveal": {
+      const max = Math.max(1, ...c.bands.map((b) => b.count));
+      body = (
+        <>
+          {c.bands.length ? (
+            <ul className="bands" aria-label="Answers by reasoning shown">
+              {c.bands.map((b) => (
+                <li key={b.label}>
+                  <span className="band-label">{b.label}</span>
+                  <span className="band-bar" style={{ width: `${(b.count / max) * 100}%` }} aria-hidden />
+                  <span className="band-count">{b.count}</span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {c.concepts.length ? (
+            <ul className="chips">
+              {c.concepts.map((k) => (
+                <li key={k.label} className={`chip chip-${k.status}`}>
+                  <strong>{k.label}</strong> <span>{STATUS_TEXT[k.status]}</span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {c.coverage ? (
+            <p className="coverage">
+              {c.coverage.demonstrated} of {c.coverage.total} key ideas already show up in the
+              room ({c.total} answers)
+            </p>
+          ) : null}
+          <p className="slide-prompt small">{c.prompt}</p>
+        </>
+      );
+      break;
+    }
     case "summary":
       body = (
         <ul className="summary">

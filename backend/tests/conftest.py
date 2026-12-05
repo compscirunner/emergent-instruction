@@ -15,6 +15,7 @@ from app.providers.fake import FakeProvider
 from app.services.engine import Engine
 
 REPO = Path(__file__).resolve().parents[2]
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
 class FakeClock:
@@ -51,9 +52,10 @@ class Classroom:
         self.engine = engine
         self.clock = clock
 
-    async def create(self) -> dict[str, str]:
+    async def create(self, lesson_id: str = "robotics-baseline") -> dict[str, str]:
+        """Baseline tests use the rubric-free fixture: CR-001 AC-13 (original phase graph)."""
         lessons = (await self.c.get("/api/lessons")).json()
-        key = next(lesson["key"] for lesson in lessons if lesson["id"] == "robotics-feedback")
+        key = next(lesson["key"] for lesson in lessons if lesson["id"] == lesson_id)
         r = await self.c.post("/api/rooms", json={"lesson_key": key})
         assert r.status_code == 201, r.text
         return r.json()
@@ -147,6 +149,7 @@ async def classroom(
     engine.clock = clock
     engine.db.create_all()
     load_lessons_dir(engine, settings.lessons_dir)
+    load_lessons_dir(engine, FIXTURES)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         yield Classroom(client, engine, clock)

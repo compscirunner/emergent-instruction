@@ -66,6 +66,18 @@ The adapter speaks the OpenAI chat-completions API, with `response_format: json_
 - The key comes only from the server environment and never reaches the browser or the logs. A test checks this.
 - Note: upstream providers may still bill for retried requests.
 
+## ADR-10: Knowledge scan (CR-001 slice 1)
+
+- **Placement.** SCAN runs between THINK and DIALOGUE, only on inquiry nodes with an enabled `knowledge_scan` rubric and when `policy.knowledge_scan_enabled` is on. Nodes without a rubric keep the MVP phase graph unchanged (AC-13); tests run against a rubric-free fixture by default.
+- **What gets assessed.** Only *submitted* initial answers from AI-consenting participants. Abstained and missing answers are never scored and get no row. Opted-out answers are frozen with `reason=ai_opt_out` but never sent. The model sees snapshot-local ids (`a1`…), never aliases or participant ids.
+- **Trust boundary.** Assessor output is rejected wholesale if the snapshot id or rubric version mismatches, or if any answer id is unknown or duplicated. An unknown or duplicated concept id makes that answer unassessed. Any supported, partial or misconception claim whose excerpt cannot be found verbatim in the answer (after normalizing whitespace, case and quotes) is downgraded to `uncertain`. Missing concepts become `uncertain`. Counts are always computed from these rows, never taken from the model.
+- **Deadline.** Answers go out in concurrent batches of 12. When `scan_seconds` runs out, the tick marks the scan `timeout` and the round moves on. Results that arrive late are stored, but they appear only on the presenter card and in a later reveal candidate, never as a sudden change on screen. `advance` or `skip_ai` during SCAN marks it `skipped`, and late results are discarded.
+- **Public reveal.** It uses only answers whose authors kept `aggregate_consent`. Below `min_public_group_size` it shows a qualitative prompt only. Bands are merged into adjacent buckets that partition every answer, each holding at least `min_public_band_count`, so no small cell can be recovered by subtraction. Concept status is shown as text as well as colour. A misconception is never hidden because someone else got the concept right (`mixed`).
+- **Withdrawal.** Changing consent rebuilds or discards an unpublished reveal candidate. Slides already shown stay frozen.
+- **Tutor focus.** In DIALOGUE the tutor gets the descriptions of concepts *this student's own* answer did and did not show, so it can steer with questions. Peers' data never reaches it.
+- **Facilitator as participant (CR1-01).** One linked participant identity per room, created or re-issued from the presenter view. Re-issuing invalidates the old token. It is excluded from the "everyone's done" early-advance checks, so it can never hold up the room. It holds no instructor powers.
+- **Offline fake assessor.** It matches keywords against stemmed concept text and always cites verbatim sentences. It is labelled as a heuristic in `uncertainty` and in provenance (`fake:fake-assessor`).
+
 ## Not yet implemented
 
 - **Playwright e2e:** the three-view flow has been verified by hand in a real browser, but not automated. API-level end-to-end tests cover the same rules.
@@ -74,4 +86,5 @@ The adapter speaks the OpenAI chat-completions API, with `response_format: json_
 - **Admin UI for provider settings:** settings are environment-only, which the spec accepts for the MVP.
 - **Research adapter:** this is a stretch goal in the spec. Exploration slides and the open-question backlog exist; no external lookup happens.
 - **Manual late-joiner admission:** late joiners observe and join the next round.
+- **CR-001 slices 2–5:** the comparator, human routing and invitations, curriculum adaptation from scan results, reflection snapshots, and their hardening. Assessment currently runs on initial answers only (`stage="initial"`).
 - **Strict approval mode:** generated slides are always previewed before they can be shown, but there is no extra approval step.

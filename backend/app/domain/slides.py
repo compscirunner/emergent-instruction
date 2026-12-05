@@ -79,6 +79,36 @@ class SummarySlide(_Base):
     points: list[Short] = Field(min_length=1, max_length=4)
 
 
+class BandBucket(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    label: str = Field(max_length=80)
+    count: int = Field(ge=0)
+
+
+class ConceptChip(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    label: str = Field(max_length=150)
+    status: Literal["demonstrated", "partial", "mixed", "worth_testing", "open"]
+
+
+class Coverage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    demonstrated: int = Field(ge=0)
+    total: int = Field(ge=1)
+
+
+class KnowledgeRevealSlide(_Base):
+    """Aggregate only: no individual bands, identities or small cells (CR-001 §9)."""
+
+    type: Literal["knowledge_reveal"] = "knowledge_reveal"
+    question: Body = ""
+    total: int = Field(ge=0)
+    bands: list[BandBucket] = Field(default_factory=list, max_length=5)
+    concepts: list[ConceptChip] = Field(default_factory=list, max_length=12)
+    coverage: Coverage | None = None
+    prompt: Body = ""
+
+
 SlideContent = Annotated[
     AnchorSlide
     | QuestionSlide
@@ -88,7 +118,8 @@ SlideContent = Annotated[
     | BridgeSlide
     | ExperimentSlide
     | ExplorationSlide
-    | SummarySlide,
+    | SummarySlide
+    | KnowledgeRevealSlide,
     Field(discriminator="type"),
 ]
 

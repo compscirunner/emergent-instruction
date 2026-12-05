@@ -61,16 +61,19 @@ The key stays on the server. Students never need an account. Cost is bounded by 
 ## How a round works
 
 ```
-LOBBY → PRESENTING → THINK → DIALOGUE → REVISE → CURATE → DISCUSSION_READY → DISCUSSION → PRESENTING … → ENDED
+LOBBY → PRESENTING → THINK → [SCAN] → DIALOGUE → REVISE → CURATE → DISCUSSION_READY → DISCUSSION → PRESENTING … → ENDED
 ```
 
 | Phase | Students | Instructor / projector |
 |---|---|---|
 | **THINK** | Answer alone; drafts autosave. The tutor is unreachable. | Question and timer, plus an "N/M answered" count |
+| **SCAN** (CR-001, only nodes with a rubric) | Brief wait | An assessor maps each anonymous answer to the rubric's concepts, about 20 s. The scan never holds the class: past its deadline the round continues and late results stay private. |
 | **DIALOGUE** | Private Socratic questions about *their own* answer, or reflection prompts if they opted out of AI | Progress bars; help requests queue quietly |
 | **REVISE** | Revised answer in a separate field. The original is never overwritten. | — |
 | **CURATE** | Wait | The curator builds 1–3 slides from real anonymous excerpts (30 s cap, deterministic fallback) |
 | **DISCUSSION_READY** | — | Quiet "ready" signal and a private preview. Nothing changes on screen until the instructor clicks **Start discussion**. |
+
+When a node has a `knowledge_scan` rubric, discussion opens with a **knowledge reveal**. It is an anonymous slide showing which key ideas already show up in the room, bands of reasoning ("Fresh explorer" … "Resident wizard"), and coverage. Bands describe answers, not people. Every count is computed on the server from validated per-answer assessments. Any evidence quote the assessor gives must actually appear in the answer, or that claim is downgraded. Groups smaller than `min_public_group_size` get no breakdown, and adjacent bands merge until every bucket holds at least `min_public_band_count` answers. The presenter sees a private card with denominators and can dismiss the scan. Students can opt out of room summaries when they join. The facilitator can also answer the question from a second tab (**Answer as participant**); the room never waits for them.
 
 The instructor can pause, extend, advance, skip the AI, swap in simple slides, choose the next lesson node, or end at any time. None of that needs the AI.
 
@@ -103,6 +106,12 @@ cd frontend && npm run typecheck && npm test && npm run build
 ```
 
 ## Milestones
+
+CR-001 ([`docs/emergent-instruction-cr-001.md`](docs/emergent-instruction-cr-001.md)):
+- [x] **Slice 1, knowledge scan:** rubric in lesson YAML, the SCAN phase, the assessor (fake plus BYOK), server-side aggregation, the anonymous reveal, small-cell suppression, and facilitator-as-participant.
+- [ ] Slice 2, comparator · Slice 3, human routing and invitations · Slice 4, curriculum and reflection · Slice 5, hardening.
+
+MVP:
 
 - [x] **Foundation:** repo, CI, Compose, migrations, fake provider, and a keyless demo.
 - [x] **Live classroom:** instructor, student and projection views, the state machine, and reconnect.

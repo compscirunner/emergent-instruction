@@ -13,6 +13,7 @@ export function Join() {
   const [alias, setAlias] = useState("");
   const [ai, setAi] = useState(true);
   const [share, setShare] = useState(true);
+  const [aggregate, setAggregate] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
 
@@ -25,7 +26,7 @@ export function Join() {
     setBusy(true);
     setError(null);
     try {
-      const r = await api.join(code.trim().toUpperCase(), alias.trim(), ai, share);
+      const r = await api.join(code.trim().toUpperCase(), alias.trim(), ai, share, aggregate);
       saveParticipant(r.room_id, r.token);
       nav(`/s/${r.room_id}`);
     } catch (err) {
@@ -88,6 +89,17 @@ export function Join() {
             <span>
               <strong>Share anonymously.</strong> Short excerpts of my answers may appear on the
               shared screen without my name.
+            </span>
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={aggregate}
+              onChange={(e) => setAggregate(e.target.checked)}
+            />
+            <span>
+              <strong>Count me in room summaries.</strong> My answer may be included in anonymous
+              counts on the shared screen (never shown for small groups, never graded).
             </span>
           </label>
           <p className="hint">

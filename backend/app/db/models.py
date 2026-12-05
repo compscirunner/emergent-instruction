@@ -12,6 +12,7 @@ from sqlalchemy import (
     UniqueConstraint,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.sql import expression
 
 
 class Base(DeclarativeBase):
@@ -62,6 +63,14 @@ class Participant(Base):
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)
     ai_consent: Mapped[bool] = mapped_column(Boolean)
     share_consent: Mapped[bool] = mapped_column(Boolean)
+    # CR-001: inclusion in anonymous public aggregates (reveal counts), separate from quoting.
+    aggregate_consent: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=expression.true()
+    )
+    # CR-001 CR1-01: the facilitator answering as a participant (linked identity).
+    is_facilitator: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=expression.false()
+    )
     joined_at: Mapped[float] = mapped_column(Float)
     withdrawn: Mapped[bool] = mapped_column(Boolean, default=False)
     help_requested_at: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -78,6 +87,7 @@ class Round(Base):
     snapshot_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     snapshot_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     curation_source: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    knowledge_snapshot_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     __table_args__ = (UniqueConstraint("room_id", "seq"),)
 
 
@@ -180,3 +190,58 @@ class UsageRecord(Base):
     status: Mapped[str] = mapped_column(String(20))  # ok | error | timeout | invalid
     latency_ms: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[float] = mapped_column(Float)
+
+
+# ---------------- CR-001 knowledge scan ----------------
+
+
+class KnowledgeSnapshot(Base):
+    """Frozen independent-phase answers for one round, and the scan's outcome."""
+
+    __tablename__ = "knowledge_snapshots"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    room_id: Mapped[str] = mapped_column(ForeignKey("rooms.id", ondelete="CASCADE"), index=True)
+    round_id: Mapped[str] = mapped_column(ForeignKey("rounds.id", ondelete="CASCADE"), index=True)
+    stage: Mapped[str] = mapped_column(String(12))  # initial (later: revised, reflection)
+    rubric_version: Mapped[int] = mapped_column(Integer)
+    rubric_json: Mapped[str] = mapped_column(Text)
+    # pending | complete | partial | unavailable | timeout | skipped | dismissed
+    status: Mapped[str] = mapped_column(String(12))
+    answers_json: Mapped[str] = mapped_column(Text)  # [{answer_id, participant_id, text}]
+    counts_json: Mapped[str] = mapped_column(Text, default="{}")
+    provenance: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    prompt_version: Mapped[str] = mapped_column(String(20))
+    created_at: Mapped[float] = mapped_column(Float)
+    completed_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+
+class AnswerAssessment(Base):
+    __tablename__ = "answer_assessments"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    snapshot_id: Mapped[str] = mapped_column(
+        ForeignKey("knowledge_snapshots.id", ondelete="CASCADE"), index=True
+    )
+    answer_id: Mapped[str] = mapped_column(String(16))
+    participant_id: Mapped[str] = mapped_column(
+        ForeignKey("participants.id", ondelete="CASCADE"), index=True
+    )
+    status: Mapped[str] = mapped_column(String(12))  # assessed | unassessed
+    reason: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    band: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    uncertainty: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    provenance: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    __table_args__ = (UniqueConstraint("snapshot_id", "answer_id"),)
+
+
+class ConceptAssessment(Base):
+    __tablename__ = "concept_assessments"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    answer_assessment_id: Mapped[int] = mapped_column(
+        ForeignKey("answer_assessments.id", ondelete="CASCADE"), index=True
+    )
+    concept_id: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(20))
+    evidence_excerpt: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    # True: excerpt found verbatim in the answer. False: claimed but not found (downgraded).
+    evidence_verified: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    __table_args__ = (UniqueConstraint("answer_assessment_id", "concept_id"),)

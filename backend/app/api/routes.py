@@ -10,7 +10,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app.db.models import (
+    AnswerAssessment,
+    ConceptAssessment,
     DialogueTurn,
+    KnowledgeSnapshot,
     LessonVersion,
     Participant,
     Response,
@@ -171,6 +174,7 @@ class JoinRoom(BaseModel):
     alias: str = Field(min_length=1, max_length=40)
     ai_consent: bool = True
     share_consent: bool = True
+    aggregate_consent: bool = True
 
 
 @router.post("/join", status_code=201)
@@ -182,7 +186,9 @@ async def join(body: JoinRoom, request: Request, engine: EngineDep) -> dict[str,
     alias = " ".join(body.alias.split())
     if not alias:
         raise ApiError(400, "invalid_alias")
-    return await engine.join(body.code, alias, body.ai_consent, body.share_consent)
+    return await engine.join(
+        body.code, alias, body.ai_consent, body.share_consent, body.aggregate_consent
+    )
 
 
 @router.get("/rooms/{room_id}/snapshot")
@@ -213,6 +219,7 @@ class Command(BaseModel):
         "goto_node",
         "end",
         "dismiss_help",
+        "dismiss_knowledge",
     ]
     expected_revision: int | None = None
     idempotency_key: str | None = Field(default=None, max_length=64)
@@ -228,6 +235,15 @@ async def command(room_id: str, body: Command, p: PrincipalDep, engine: EngineDe
     return {"revision": rev}
 
 
+@router.post("/rooms/{room_id}/facilitator/participant", status_code=201)
+async def facilitator_participant(
+    room_id: str, p: PrincipalDep, engine: EngineDep
+) -> dict[str, str]:
+    """Let the facilitator answer the same question (CR-001 CR1-01). Optional."""
+    require(p, "instructor")
+    return await engine.facilitator_participant(room_id)
+
+
 @router.get("/rooms/{room_id}/export")
 def export(room_id: str, p: PrincipalDep, engine: EngineDep) -> dict[str, Any]:
     require(p, "instructor")
@@ -241,12 +257,43 @@ def export(room_id: str, p: PrincipalDep, engine: EngineDep) -> dict[str, Any]:
         rounds = list(s.scalars(select(Round).where(Round.room_id == room_id).order_by(Round.seq)))
         out_rounds = []
         for rnd in rounds:
+            knowledge = None
+            if rnd.knowledge_snapshot_id:
+                ks = s.get(KnowledgeSnapshot, rnd.knowledge_snapshot_id)
+                if ks is not None:
+                    rows = s.scalars(
+                        select(AnswerAssessment).where(AnswerAssessment.snapshot_id == ks.id)
+                    )
+                    knowledge = {
+                        "status": ks.status,
+                        "rubric_version": ks.rubric_version,
+                        "counts": json.loads(ks.counts_json),
+                        "provenance": ks.provenance,
+                        "assessments": [
+                            {
+                                "alias": people.get(a.participant_id),
+                                "status": a.status,
+                                "reason": a.reason,
+                                "band": a.band,
+                                "concepts": {
+                                    c.concept_id: c.status
+                                    for c in s.scalars(
+                                        select(ConceptAssessment).where(
+                                            ConceptAssessment.answer_assessment_id == a.id
+                                        )
+                                    )
+                                },
+                            }
+                            for a in rows
+                        ],
+                    }
             rs = s.scalars(select(Response).where(Response.round_id == rnd.id))
             out_rounds.append(
                 {
                     "seq": rnd.seq,
                     "node_id": rnd.node_id,
                     "curation_source": rnd.curation_source,
+                    "knowledge": knowledge,
                     "responses": [
                         {
                             "alias": people.get(r.participant_id),
@@ -345,13 +392,16 @@ async def help_request(room_id: str, body: HelpIn, p: PrincipalDep, engine: Engi
 class ConsentIn(BaseModel):
     ai_consent: bool
     share_consent: bool
+    aggregate_consent: bool = True
 
 
 @router.post("/rooms/{room_id}/me/consent", status_code=204)
 async def consent(room_id: str, body: ConsentIn, p: PrincipalDep, engine: EngineDep) -> None:
     require(p, "participant")
     assert p.participant_id is not None
-    await engine.set_consent(room_id, p.participant_id, body.ai_consent, body.share_consent)
+    await engine.set_consent(
+        room_id, p.participant_id, body.ai_consent, body.share_consent, body.aggregate_consent
+    )
 
 
 @router.post("/rooms/{room_id}/me/leave", status_code=204)

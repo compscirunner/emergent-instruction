@@ -344,6 +344,13 @@ export function Student() {
     );
   } else if (phase === "THINK" && ctx) {
     body = <Think key={ctx.round.id} ctx={ctx} />;
+  } else if (phase === "SCAN") {
+    body = (
+      <section className="panel center">
+        <h2>Mapping what the room knows…</h2>
+        <p className="muted">Your answer is in. Next you'll explore your reasoning.</p>
+      </section>
+    );
   } else if (phase === "DIALOGUE" && ctx) {
     body = <Dialogue key={ctx.round.id} ctx={ctx} paused={s.room.paused} />;
   } else if (phase === "REVISE" && ctx) {

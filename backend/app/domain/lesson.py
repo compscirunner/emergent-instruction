@@ -6,7 +6,7 @@ objectives must be reachable from the start node.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -28,6 +28,36 @@ class Objective(BaseModel):
     required: bool = False
 
 
+class Concept(BaseModel):
+    """One rubric concept (CR-001 §4.2). Evidence criteria are fixed before class."""
+
+    model_config = ConfigDict(extra="forbid")
+    id: str = Ident
+    description: str = Field(min_length=1, max_length=150)
+    evidence: str = Field(min_length=1, max_length=300)
+    misconception_examples: list[Annotated[str, Field(max_length=300)]] = Field(
+        default_factory=list, max_length=5
+    )
+
+
+class KnowledgeScan(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool = True
+    rubric_version: int = Field(ge=1)
+    concepts: list[Concept] = Field(min_length=1, max_length=12)
+    # Instructor-approved; given to the assessor, never to the AI comparator.
+    reference_explanation: str | None = Field(default=None, max_length=1000)
+    comparator_enabled: bool = False
+    reveal_enabled: bool = True
+
+    @model_validator(mode="after")
+    def _unique(self) -> KnowledgeScan:
+        ids = [c.id for c in self.concepts]
+        if len(ids) != len(set(ids)):
+            raise ValueError("duplicate concept ids in knowledge_scan")
+        return self
+
+
 class Node(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: str = Ident
@@ -39,11 +69,14 @@ class Node(BaseModel):
     expected_misconceptions: list[str] = Field(default_factory=list, max_length=5)
     objective_ids: list[str] = Field(default_factory=list, max_length=10)
     next: list[str] = Field(default_factory=list, max_length=10)
+    knowledge_scan: KnowledgeScan | None = None
 
     @model_validator(mode="after")
     def _inquiry_has_question(self) -> Node:
         if self.type == "inquiry" and not self.question:
             raise ValueError(f"inquiry node '{self.id}' needs a question")
+        if self.knowledge_scan is not None and self.type != "inquiry":
+            raise ValueError(f"knowledge_scan is only valid on inquiry nodes ('{self.id}')")
         for m in self.expected_misconceptions:
             if len(m) > 300:
                 raise ValueError("expected_misconceptions entries must be <= 300 chars")
@@ -58,6 +91,19 @@ class Policy(BaseModel):
     curate_seconds: int = Field(default=30, ge=5, le=300)
     max_tutor_turns: int = Field(default=5, ge=1, le=20)
     exploration_budget_seconds: int = Field(default=600, ge=0, le=7200)
+    # --- CR-001 knowledge scan (only used by nodes that define a knowledge_scan) ---
+    knowledge_scan_enabled: bool = True
+    scan_seconds: int = Field(default=20, ge=5, le=120)
+    reveal_mode: Literal["presenter_advance"] = "presenter_advance"
+    band_labels: Literal["playful", "neutral"] = "playful"
+    min_public_group_size: int = Field(default=5, ge=2, le=50)
+    min_public_band_count: int = Field(default=3, ge=1, le=20)
+
+    @model_validator(mode="after")
+    def _thresholds(self) -> Policy:
+        if self.min_public_band_count > self.min_public_group_size:
+            raise ValueError("min_public_band_count cannot exceed min_public_group_size")
+        return self
 
 
 class Lesson(BaseModel):

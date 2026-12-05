@@ -150,7 +150,17 @@ async def drive(c: httpx.AsyncClient, students: int, seed: int) -> None:
         if p == "DISCUSSION_READY":
             break
         await asyncio.sleep(0.5)
-    print(f"curated by: {s['candidates'][0]['provenance']}; slides:")
+    k = s.get("knowledge")
+    if k:
+        cov = k.get("coverage") or {}
+        print(
+            f"knowledge scan: {k['status']}  assessed {k.get('assessed', 0)}"
+            f"/{k['counts'].get('submitted')}  coverage {cov.get('demonstrated')}/{cov.get('total')}"
+            f"  typical: {k.get('typical_band')}"
+        )
+        for b in k["bands"]:
+            print(f"   {b['label']:<26} {'#' * b['count']}")
+    print("discussion slides:")
     for cand in s["candidates"]:
         print("   -", cand["content"]["type"], "|", cand["content"]["title"])
     await cmd("advance")

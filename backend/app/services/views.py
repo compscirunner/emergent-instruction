@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import (
     DialogueTurn,
+    KnowledgeSnapshot,
     OpenQuestion,
     Participant,
     Response,
@@ -22,8 +23,10 @@ from app.db.models import (
     Round,
     Slide,
 )
+from app.domain.knowledge import BAND_LABELS, BANDS, band_counts, coverage, median_band, tally
 from app.domain.phases import PHASE_PROMPTS, SLIDE_PHASES, Phase
 from app.services.engine import REFLECTION_PROMPTS, Engine
+from app.services.knowledge import load_assessed
 
 
 def _remaining(room: Room, now: float) -> float | None:
@@ -120,6 +123,60 @@ def _progress(s: Session, engine: Engine, room: Room) -> dict[str, Any]:
     return out
 
 
+def _knowledge(s: Session, engine: Engine, room: Room) -> dict[str, Any] | None:
+    """Presenter-only aggregate knowledge state. Never individual answers or names."""
+    if not room.round_id:
+        return None
+    rnd = s.get(Round, room.round_id)
+    if rnd is None or not rnd.knowledge_snapshot_id:
+        return None
+    ks = s.get(KnowledgeSnapshot, rnd.knowledge_snapshot_id)
+    if ks is None:
+        return None
+    lesson = engine.lesson(room)
+    scan = lesson.node(rnd.node_id).knowledge_scan
+    counts = json.loads(ks.counts_json)
+    out: dict[str, Any] = {
+        "status": ks.status,
+        "rubric_version": ks.rubric_version,
+        "provenance": ks.provenance,
+        "counts": counts,
+        "concepts": [],
+        "bands": [],
+        "coverage": None,
+        "public_count": 0,
+        "typical_band": None,
+        "caveat": "Provisional assessment of answers (not people) by "
+        + (ks.provenance or "the assessor")
+        + ". Not grades; correct or dismiss if it looks wrong.",
+    }
+    if scan is None or ks.status not in ("complete", "partial", "dismissed"):
+        return out
+    answers = load_assessed(s, ks)
+    tallies = tally(scan.concepts, answers)
+    cov = coverage(tallies, len(answers))
+    labels = BAND_LABELS[lesson.policy.band_labels]
+    bc = band_counts(answers)
+    typical = median_band(answers)
+    out.update(
+        assessed=len(answers),
+        public_count=sum(a.public for a in answers),
+        coverage={"demonstrated": cov[0], "total": cov[1]} if cov else None,
+        bands=[{"band": b, "label": labels[b], "count": bc[b]} for b in BANDS],
+        typical_band=labels[typical] if typical else None,
+        concepts=[
+            {
+                "id": t.concept_id,
+                "description": t.description,
+                "counts": t.counts,
+                "public_status": t.public_status,
+            }
+            for t in tallies
+        ],
+    )
+    return out
+
+
 def instructor_view(s: Session, engine: Engine, room: Room) -> dict[str, Any]:
     lesson = engine.lesson(room)
     node = lesson.node(room.node_id)
@@ -180,6 +237,7 @@ def instructor_view(s: Session, engine: Engine, room: Room) -> dict[str, Any]:
         "open_questions": list(questions),
         "degraded": room.degraded,
         "usage": {"tokens_used": room.tokens_used, "budget": engine.settings.room_token_budget},
+        "knowledge": _knowledge(s, engine, room),
     }
 
 
@@ -232,6 +290,8 @@ def participant_view(s: Session, engine: Engine, room: Room, pid: str) -> dict[s
             "alias": p.alias,
             "ai_consent": p.ai_consent,
             "share_consent": p.share_consent,
+            "aggregate_consent": p.aggregate_consent,
+            "is_facilitator": p.is_facilitator,
             "help_requested": p.help_requested_at is not None,
         },
         "slide": _public_slide(s, room),

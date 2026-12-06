@@ -67,7 +67,6 @@ The engine is a deterministic state machine. Timers, the minimum thinking time a
 
 ```mermaid
 stateDiagram-v2
-    direction LR
     [*] --> LOBBY
     LOBBY --> PRESENTING: Start lesson
     PRESENTING --> THINK: ① Launch inquiry

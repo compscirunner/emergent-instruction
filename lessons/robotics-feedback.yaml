@@ -48,6 +48,27 @@ nodes:
     title: Feedback control
     objective_ids: [feedback]
     anchor: Measure output, compare to target, and adjust the input.
+    next: [recall, experiment]
+  - id: recall
+    type: retrieval
+    title: From memory
+    retrieval_kind: transfer
+    revisits: [motion]
+    question: >-
+      Without notes or AI: a drone keeps drifting sideways in the wind. Using what we
+      discussed about feedback, how could it stay in place?
+    knowledge_scan:
+      rubric_version: 1
+      concepts:
+        - id: measurement
+          description: Measuring the actual position or motion
+          evidence: Names a sensor or observation of the drone's actual position.
+        - id: comparison
+          description: Comparing actual with desired position
+          evidence: Explains detecting the gap between target and actual position.
+        - id: correction
+          description: Correcting based on the measured error
+          evidence: Connects a thrust or steering change to the measured drift.
     next: [experiment]
   - id: experiment
     type: experiment
@@ -66,3 +87,10 @@ policy:
   band_labels: playful
   min_public_group_size: 5
   min_public_band_count: 3
+  # CR-002 strategy registry: enable, disable or tune known strategy ids only.
+  strategies:
+    max_scaffold_level: 5
+    overrides:
+      public_reasoning: {enabled: true}
+      human_discourse: {enabled: true}
+      independent_retrieval: {enabled: true}

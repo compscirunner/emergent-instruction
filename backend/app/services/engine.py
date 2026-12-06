@@ -39,9 +39,10 @@ from app.db.models import (
 )
 from app.db.session import Database
 from app.domain.knowledge import BAND_LABELS, median_band, reveal_content
-from app.domain.lesson import Lesson, Node
+from app.domain.lesson import ROUND_NODE_TYPES, Lesson, Node
 from app.domain.phases import TIMED_PHASES, Phase
 from app.domain.slides import validate_slide
+from app.domain.strategies import LADDER, next_scaffold
 from app.providers.base import (
     Provider,
     ProviderError,
@@ -384,6 +385,7 @@ class Engine:
                 provenance=d.provenance,
                 snapshot_id=snapshot_id,
                 created_at=self.clock(),
+                move=d.move,
             )
             s.add(sl)
             out.append(sl)
@@ -400,14 +402,25 @@ class Engine:
         def d(content: dict, notes: str | None = None) -> SlideDraft:
             return SlideDraft(validate_slide(content), notes, [], "prepared")
 
-        if node.type == "inquiry":
+        if node.type in ROUND_NODE_TYPES:
             out = []
             if node.anchor:
                 out.append(d({"type": "anchor", "title": node.title, "body": node.anchor}))
             out.append(
                 d(
-                    {"type": "question", "title": node.title, "prompt": node.question or ""},
-                    "Launch the inquiry when the room has the question.",
+                    {
+                        "type": "question",
+                        "title": node.title,
+                        "prompt": node.question or "",
+                        **(
+                            {"note": "From memory: no notes, no AI"}
+                            if node.type == "retrieval"
+                            else {}
+                        ),
+                    },
+                    "Launch the retrieval round: answers come from memory, without AI."
+                    if node.type == "retrieval"
+                    else "Launch the inquiry when the room has the question.",
                 )
             )
             return out
@@ -459,7 +472,7 @@ class Engine:
                         presented_at=self.clock(),
                     )
                 )
-        if node.type != "inquiry" and node.next:
+        if node.type not in ROUND_NODE_TYPES and node.next:
             room.recommended_node_id = recommend_next(
                 lesson, node, covered | set(node.objective_ids)
             )
@@ -524,7 +537,7 @@ class Engine:
 
     def _launch(self, s: Session, room: Room, eff: Effects) -> None:
         node = self.lesson(room).node(room.node_id)
-        if node.type != "inquiry":
+        if node.type not in ROUND_NODE_TYPES:
             raise ApiError(409, "not_an_inquiry", "This node has no inquiry question")
         eligible = list(
             s.scalars(
@@ -541,6 +554,7 @@ class Engine:
             node_id=node.id,
             started_at=self.clock(),
             eligible_json=json.dumps(eligible),
+            kind="retrieval" if node.type == "retrieval" else "inquiry",
         )
         s.add(rnd)
         s.flush()
@@ -548,6 +562,7 @@ class Engine:
             s.add(Response(id=new_id(), round_id=rnd.id, participant_id=pid))
         room.round_id = rnd.id
         room.degraded = None
+        room.quiet = False  # a new inquiry is the authorized resume of private work
         # Park the deck on this node's question so it is what the room returns to.
         question = next(
             (
@@ -572,6 +587,10 @@ class Engine:
     def _to_dialogue_or_revise(self, s: Session, room: Room, eff: Effects) -> None:
         rnd = s.get(Round, room.round_id)
         assert rnd is not None
+        if rnd.kind == "retrieval":
+            # CR-002 §4.5/§10: unassisted, so no DIALOGUE or REVISE; straight to discussion prep.
+            self._enter_curate(s, room, eff)
+            return
         consenting = s.scalar(
             select(func.count())
             .select_from(Participant)
@@ -761,6 +780,8 @@ class Engine:
         node = lesson.node(rnd.node_id)
         scan = node.knowledge_scan
         if ks is None or scan is None or not scan.reveal_enabled:
+            return None
+        if not lesson.policy.strategies.active("collective_reveal"):
             return None
         if ks.status not in ("complete", "partial"):
             return None
@@ -1018,8 +1039,13 @@ class Engine:
                     self._start_discussion(s, room, eff)
             case "skip_ai":
                 need(Phase.THINK, Phase.SCAN, Phase.DIALOGUE, Phase.CURATE, Phase.DISCUSSION_READY)
+                rnd_kind = (
+                    rk.kind if room.round_id and (rk := s.get(Round, room.round_id)) else None
+                )
                 if phase == Phase.SCAN:
                     self._skip_scan(s, room, eff)
+                elif phase == Phase.THINK and rnd_kind == "retrieval":
+                    self._enter_curate(s, room, eff)
                 elif phase in (Phase.THINK, Phase.DIALOGUE):
                     self._set_phase(s, room, Phase.REVISE, eff)
                 elif phase == Phase.CURATE:
@@ -1049,6 +1075,36 @@ class Engine:
                 self._bump(s, room, "ended", eff)
                 eff.cancel_curation = True
                 eff.deactivate = True
+            case "quiet_on" | "quiet_off":
+                need(
+                    Phase.PRESENTING,
+                    Phase.THINK,
+                    Phase.SCAN,
+                    Phase.DIALOGUE,
+                    Phase.REVISE,
+                    Phase.CURATE,
+                    Phase.DISCUSSION_READY,
+                    Phase.DISCUSSION,
+                )
+                want = ctype == "quiet_on"
+                if room.quiet == want:
+                    raise ApiError(409, "quiet_unchanged")
+                room.quiet = want
+                self._bump(s, room, "quiet_changed", eff, {"quiet": want})
+            case "note":
+                text = self._clean(str(args.get("text", "")), 300)
+                if not text:
+                    raise ApiError(400, "empty_note")
+                s.add(
+                    OpenQuestion(
+                        room_id=room.id,
+                        round_id=room.round_id,
+                        text=text,
+                        source="facilitator",
+                        created_at=self.clock(),
+                    )
+                )
+                self._bump(s, room, "note_added", eff)
             case "dismiss_knowledge":
                 rnd = s.get(Round, room.round_id) if room.round_id else None
                 ks = (
@@ -1072,6 +1128,14 @@ class Engine:
                 eff.emit({"type": "help_changed"}, INSTRUCTOR)
             case _:
                 raise ApiError(400, "unknown_command")
+
+    def is_quiet(self, room: Room) -> bool:
+        """Screens-down: explicit toggle, or DISCUSSION under the human_discourse strategy."""
+        if room.quiet:
+            return True
+        return room.phase == Phase.DISCUSSION and self.lesson(room).policy.strategies.active(
+            "human_discourse"
+        )
 
     def _skip_scan(self, s: Session, room: Room, eff: Effects) -> None:
         rnd = s.get(Round, room.round_id) if room.round_id else None
@@ -1334,12 +1398,20 @@ class Engine:
         return TutorFocus(demonstrated=f[0], to_explore=f[1]) if f else None
 
     async def dialogue(
-        self, room_id: str, pid: str, round_id: str, request_id: str, message: str
+        self,
+        room_id: str,
+        pid: str,
+        round_id: str,
+        request_id: str,
+        message: str,
+        move: str | None = None,
     ) -> dict[str, Any]:
         provider = self.provider
         pending_key = f"{round_id}:{pid}"
         async with self.lock(room_id):
             with self.db.session() as s:
+                if self.is_quiet(self._room(s, room_id)):
+                    raise ApiError(409, "quiet_mode", "Screens down: the room is talking together")
                 room, rnd, resp = self._participant_round(s, room_id, pid, round_id, Phase.DIALOGUE)
                 existing = s.scalar(
                     select(DialogueTurn).where(
@@ -1391,13 +1463,41 @@ class Engine:
                     )
                     s.add(st)
                     turns.append(st)
-                elif not msg and turns:
+                elif not msg and turns and move is None:
                     raise ApiError(400, "empty_message")
+                if not has_student_turn:
+                    if msg:
+                        turns[-1].move = move  # the student turn added just above
+                    elif move is not None:
+                        # A ladder button with no text still counts as the learner's turn.
+                        st = DialogueTurn(
+                            round_id=round_id,
+                            participant_id=pid,
+                            role="student",
+                            text=MOVE_TEXT[move],
+                            request_id=request_id,
+                            created_at=self.clock(),
+                            move=move,
+                        )
+                        s.add(st)
+                        turns.append(st)
+                        msg = st.text
                 node = lesson.node(room.node_id)
                 objective = (
                     lesson.objective(node.objective_ids[0]).description
                     if node.objective_ids
                     else None
+                )
+                last_tutor = next((t for t in reversed(turns) if t.role == "tutor"), None)
+                focus = self._focus(s, rnd, pid, node)
+                decision = next_scaffold(
+                    previous_level=last_tutor.scaffold_level if last_tutor else None,
+                    previous_strategy=last_tutor.strategy_id if last_tutor else None,
+                    message=msg,
+                    move=move,
+                    readiness=last_tutor.readiness if last_tutor else None,
+                    all_demonstrated=bool(focus and focus.demonstrated and not focus.to_explore),
+                    settings=lesson.policy.strategies,
                 )
                 ctx = TutorContext(
                     question=node.question or node.title,
@@ -1412,8 +1512,16 @@ class Engine:
                     ],
                     tutor_turns_used=tutor_used,
                     max_turns=lesson.policy.max_tutor_turns,
-                    focus=self._focus(s, rnd, pid, node),
+                    focus=focus,
                     remaining_seconds=int(max(0, (room.deadline or self.clock()) - self.clock())),
+                    scaffold_level=decision.level,
+                    strategy=decision.strategy,
+                    strategy_guidance=(
+                        "Stretch: offer a boundary case, counterexample or tradeoff."
+                        if decision.strategy == "extension_question"
+                        else LADDER[decision.level]
+                    ),
+                    learner_move=move,  # type: ignore[arg-type]
                 )
                 self._pending_tutor.add(pending_key)
 
@@ -1452,6 +1560,8 @@ class Engine:
                         readiness=out.readiness,
                         model=usage.model,
                         created_at=self.clock(),
+                        scaffold_level=ctx.scaffold_level,
+                        strategy_id=ctx.strategy,
                     )
                 else:
                     turn = DialogueTurn(
@@ -1471,6 +1581,13 @@ class Engine:
         if degraded:
             await self.hub.publish(room_id, {"type": "degraded"}, roles=INSTRUCTOR)
         return result
+
+
+MOVE_TEXT = {
+    "hint": "Could I have a hint?",
+    "explain_basics": "Can you explain the basics I need first?",
+    "harder": "Give me something harder to think about.",
+}
 
 
 def _describe(exc: Exception) -> str:

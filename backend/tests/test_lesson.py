@@ -17,7 +17,13 @@ def mutate(fn) -> str:
 def test_fixture_is_valid():
     lesson = load_lesson_yaml(FIXTURE)
     assert lesson.start_node == "motion"
-    assert lesson.reachable_from("motion") == {"motion", "traction", "feedback", "experiment"}
+    assert lesson.reachable_from("motion") == {
+        "motion",
+        "traction",
+        "feedback",
+        "recall",
+        "experiment",
+    }
 
 
 @pytest.mark.parametrize(

@@ -97,3 +97,23 @@ describe("knowledge reveal slide", () => {
     expect(container.textContent).toContain("Let's hear a few ideas aloud.");
   });
 });
+
+describe("show call slide", () => {
+  it("renders one anonymous excerpt with a question, no verdict", () => {
+    const { container } = render(
+      <SlideView
+        content={{
+          type: "show_call",
+          title: "Let's build on this one",
+          excerpt: { label: "Response C", text: "Measure the wheels and compare." },
+          prompt: "What is this answer doing well? What would you add or test?",
+          follow_up: "Which part would you check first?",
+          note: "Shared anonymously to think with, not to judge",
+        }}
+      />,
+    );
+    expect(container.textContent).toContain("Response C");
+    expect(container.textContent).toContain("Let's look at one together");
+    expect(container.textContent).toContain("Which part would you check first?");
+  });
+});

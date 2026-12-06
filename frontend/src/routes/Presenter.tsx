@@ -27,6 +27,7 @@ export function Presenter() {
   const [cmdError, setCmdError] = useState<ApiError | null>(null);
   const [confirmEnd, setConfirmEnd] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [note, setNote] = useState("");
 
   if (!session) {
     return (
@@ -46,16 +47,18 @@ export function Presenter() {
     );
   }
 
-  const run = async (type: CommandType, args: Record<string, unknown> = {}) => {
+  const run = async (type: CommandType, args: Record<string, unknown> = {}): Promise<boolean> => {
     setBusy(true);
     setCmdError(null);
     try {
       await api.command(roomId, session.token, type, args, s.room.revision);
       await refresh();
+      return true;
     } catch (e) {
       const err = e as ApiError;
       if (err.code === "stale_revision") await refresh(); // someone/something moved first
       setCmdError(err);
+      return false;
     } finally {
       setBusy(false);
     }
@@ -120,9 +123,9 @@ export function Presenter() {
                 </button>
               </>
             ) : null}
-            {phase === "PRESENTING" && s.room.node.type === "inquiry" ? (
+            {phase === "PRESENTING" && ["inquiry", "retrieval"].includes(s.room.node.type) ? (
               <button className="primary big" disabled={busy} onClick={() => void run("launch")}>
-                Launch inquiry
+                {s.room.node.type === "retrieval" ? "Launch retrieval (no AI)" : "Launch inquiry"}
               </button>
             ) : null}
             {phase === "DISCUSSION_READY" ? (
@@ -244,7 +247,10 @@ export function Presenter() {
               <>
                 <SlideView content={s.next_slide.content} size="thumb" />
                 {s.next_slide.presenter_notes ? <p className="notes">{s.next_slide.presenter_notes}</p> : null}
-                <p className="muted small">{provenanceLabel(s.next_slide.provenance)}</p>
+                <p className="muted small">
+                  {provenanceLabel(s.next_slide.provenance)}
+                  {s.next_slide.move ? ` · move: ${s.next_slide.move.replace(/_/g, " ")}` : ""}
+                </p>
               </>
             ) : phase === "CURATE" ? (
               <p className="muted">Preparing slides from the room's answers…</p>
@@ -312,6 +318,47 @@ export function Presenter() {
                   <li key={i}>{q}</li>
                 ))}
               </ul>
+            </section>
+          ) : null}
+
+          {!["LOBBY", "ENDED"].includes(phase) ? (
+            <section className="side-card">
+              <h3>Room talk</h3>
+              <button
+                className={s.room.quiet ? "primary" : ""}
+                disabled={busy}
+                aria-pressed={s.room.quiet}
+                onClick={() => void run(s.room.quiet ? "quiet_off" : "quiet_on")}
+              >
+                {s.room.quiet ? "Screens up" : "Screens down"}
+              </button>
+              <p className="muted small">
+                {s.room.quiet
+                  ? phase === "DISCUSSION"
+                    ? "Discussion is screens-down: private tutoring is paused."
+                    : "Screens down: private tutoring is paused."
+                  : "Pause private tutoring for a demo or a whole-room talk."}
+              </p>
+              <form
+                className="row"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const text = note.trim();
+                  if (text) void run("note", { text }).then((ok) => ok && setNote(""));
+                }}
+              >
+                <label htmlFor="note" className="sr-only">
+                  Record an observation or open question
+                </label>
+                <input
+                  id="note"
+                  value={note}
+                  maxLength={300}
+                  onChange={(e) => setNote(e.target.value)}
+                  placeholder="Note an observation or open question"
+                />
+                <button disabled={busy || !note.trim()}>Add</button>
+              </form>
             </section>
           ) : null}
 

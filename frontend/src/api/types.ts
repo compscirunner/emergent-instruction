@@ -39,6 +39,7 @@ export type SlideContent =
       steps?: string[];
     })
   | (SlideBase & { type: "summary"; points: string[] })
+  | (SlideBase & { type: "show_call"; excerpt: Excerpt; prompt: string; follow_up?: string })
   | (SlideBase & {
       type: "knowledge_reveal";
       question: string;
@@ -80,6 +81,7 @@ export interface RoomCommon {
   paused: boolean;
   remaining_seconds: number | null;
   round_id: string | null;
+  quiet: boolean;
   node: { id: string; title: string; type: string; question: string | null };
 }
 
@@ -91,6 +93,7 @@ export interface PublicSlide {
 export interface PresenterSlide extends PublicSlide {
   presenter_notes: string | null;
   provenance: string;
+  move: string | null;
   source_count: number;
   index: number | null;
   total: number | null;
@@ -134,8 +137,11 @@ export interface DialogueTurn {
 
 export type AnswerStatus = "draft" | "submitted" | "abstained";
 
+export type LearnerMove = "hint" | "explain_basics" | "harder";
+
 export interface ParticipantRound {
   id: string;
+  kind: "inquiry" | "retrieval";
   eligible: boolean;
   question: string | null;
   initial: { text: string; status: AnswerStatus } | null;
@@ -193,4 +199,7 @@ export type CommandType =
   | "goto_node"
   | "end"
   | "dismiss_knowledge"
+  | "quiet_on"
+  | "quiet_off"
+  | "note"
   | "dismiss_help";

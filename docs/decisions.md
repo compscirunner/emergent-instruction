@@ -78,6 +78,15 @@ The adapter speaks the OpenAI chat-completions API, with `response_format: json_
 - **Facilitator as participant (CR1-01).** One linked participant identity per room, created or re-issued from the presenter view. Re-issuing invalidates the old token. It is excluded from the "everyone's done" early-advance checks, so it can never hold up the room. It holds no instructor powers.
 - **Offline fake assessor.** It matches keywords against stemmed concept text and always cites verbatim sentences. It is labelled as a heuristic in `uncertainty` and in provenance (`fake:fake-assessor`).
 
+## ADR-11: Strategy registry and the help ladder (CR-002 slice 1)
+
+- **Registry.** The registry is a fixed allowlist in `app/domain/strategies.py`. Lessons set `policy.strategies.overrides.<known id>.enabled` and `max_scaffold_level`, and nothing else: an unknown id or extra key fails validation. `independent_draft` and `revision` are required and cannot be disabled. `peer_route`, `exit_reflection` and `challenge_ai` are registered but have no behaviour until later slices. A model can only *suggest*. The server drops slide types and move tags whose strategy is disabled (`misconception` needs `culture_of_error`, `show_call` needs `public_reasoning`, the knowledge reveal needs `collective_reveal`). If nothing permitted is left, it falls back to the simple slides.
+- **The ladder is decided on the server.** `next_scaffold()` is deterministic and uses the previous tutor turn's level and strategy, the learner's button (`hint`, `explain_basics` or `harder`), signals that the learner is stuck, a substantive reply, and readiness or own-scan focus. It does not climb one rung per message. The model gets the level and guidance as advice. Level and strategy are stored per tutor turn, with no private text in those fields. Learners never see them.
+- **Screens down.** `room.quiet` is the presenter's toggle, and DISCUSSION counts as quiet while `human_discourse` is on. Dialogue requests then fail with `409 quiet_mode` *before* any model call. Help requests are never silenced. Launching a new inquiry clears the toggle; that launch is the "authorized resume". The timer is not paused, so pause it separately if needed.
+- **Retrieval.** `type: retrieval` nodes create `Round.kind = "retrieval"`. After THINK (and SCAN if a rubric is present) they go straight to CURATE. No tutor, no reflection prompts, no REVISE. `skip_ai` in THINK goes straight to CURATE. `retrieval_kind` (transfer or delayed) and `revisits` are labels for later analysis. Nothing links people across sessions.
+- **Show Call.** A `show_call` slide takes exactly one snapshot id. The server inserts the verbatim anonymous excerpt; the ids are checked against the consent-filtered snapshot like every other quoted slide.
+- **Not done in this slice:** an end-of-session REFLECT phase or exit ticket, comprehension pulses, voluntary invitations and peer routing (CR-001 slice 3), and reciprocal challenge moves (CR-002 slice 5).
+
 ## Not yet implemented
 
 - **Playwright e2e:** the three-view flow has been verified by hand in a real browser, but not automated. API-level end-to-end tests cover the same rules.
@@ -86,5 +95,6 @@ The adapter speaks the OpenAI chat-completions API, with `response_format: json_
 - **Admin UI for provider settings:** settings are environment-only, which the spec accepts for the MVP.
 - **Research adapter:** this is a stretch goal in the spec. Exploration slides and the open-question backlog exist; no external lookup happens.
 - **Manual late-joiner admission:** late joiners observe and join the next round.
+- **CR-002 slices 2–6:** the model pool and blind assignment, per-model comparators with the H/A/H+A corpus, frontier synthesis, reciprocal reasoning and challenges, and hardening. CR-002 replaces CR-001's single comparator with one per model, so CR-001 slice 2 is folded into CR-002 slice 3.
 - **CR-001 slices 2–5:** the comparator, human routing and invitations, curriculum adaptation from scan results, reflection snapshots, and their hardening. Assessment currently runs on initial answers only (`stage="initial"`).
 - **Strict approval mode:** generated slides are always previewed before they can be shown, but there is no extra approval step.

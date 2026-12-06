@@ -44,6 +44,7 @@ const KIND: Record<SlideContent["type"], string> = {
   exploration: "Open exploration",
   summary: "Summary",
   knowledge_reveal: "What the room knows",
+  show_call: "Let's look at one together",
 };
 
 const STATUS_TEXT: Record<string, string> = {
@@ -141,6 +142,15 @@ export function SlideView({ content, size = "full" }: { content: SlideContent; s
       );
       break;
     }
+    case "show_call":
+      body = (
+        <>
+          <Excerpts items={[c.excerpt]} />
+          <p className="slide-prompt small">{c.prompt}</p>
+          {c.follow_up ? <p className="slide-body small">{c.follow_up}</p> : null}
+        </>
+      );
+      break;
     case "summary":
       body = (
         <ul className="summary">

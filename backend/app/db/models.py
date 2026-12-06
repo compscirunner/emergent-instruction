@@ -48,6 +48,8 @@ class Room(Base):
     recommended_node_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     presenter_cue: Mapped[str | None] = mapped_column(String(300), nullable=True)
     degraded: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    # CR-002 screens-down mode (human discourse / physical demos): no private tutoring.
+    quiet: Mapped[bool] = mapped_column(Boolean, default=False, server_default=expression.false())
     tokens_used: Mapped[int] = mapped_column(Integer, default=0)
     instructor_token_hash: Mapped[str] = mapped_column(String(64))
     projection_token_hash: Mapped[str] = mapped_column(String(64))
@@ -88,6 +90,8 @@ class Round(Base):
     snapshot_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     curation_source: Mapped[str | None] = mapped_column(String(40), nullable=True)
     knowledge_snapshot_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # CR-002: inquiry | retrieval (unassisted; recorded separately from revisions)
+    kind: Mapped[str] = mapped_column(String(12), default="inquiry", server_default="inquiry")
     __table_args__ = (UniqueConstraint("room_id", "seq"),)
 
 
@@ -125,6 +129,10 @@ class DialogueTurn(Base):
     readiness: Mapped[str | None] = mapped_column(String(12), nullable=True)
     model: Mapped[str | None] = mapped_column(String(100), nullable=True)
     created_at: Mapped[float] = mapped_column(Float)
+    # CR-002 strategy metadata (no private text): learner move, ladder level, strategy id
+    move: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    scaffold_level: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    strategy_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
     __table_args__ = (UniqueConstraint("round_id", "participant_id", "request_id", "role"),)
 
 
@@ -144,6 +152,7 @@ class Slide(Base):
     snapshot_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     created_at: Mapped[float] = mapped_column(Float)
     shown_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    move: Mapped[str | None] = mapped_column(String(24), nullable=True)  # CR-002 tag
 
 
 class OpenQuestion(Base):

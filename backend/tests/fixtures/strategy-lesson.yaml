@@ -1,0 +1,32 @@
+schema_version: 1
+id: strategy-fixture
+title: Strategy registry fixture (synthetic)
+start_node: q1
+objectives:
+  - id: o1
+    description: Explain feedback
+    required: true
+nodes:
+  - id: q1
+    type: inquiry
+    title: Drift
+    question: How could a robot notice that it is drifting?
+    expected_misconceptions:
+      - Equal motor commands always produce straight travel.
+    objective_ids: [o1]
+    next: [r1]
+  - id: r1
+    type: retrieval
+    title: Recall
+    retrieval_kind: delayed
+    revisits: [q1]
+    question: From memory, what three steps does a feedback loop need?
+    next: []
+policy:
+  think_seconds: 60
+  strategies:
+    max_scaffold_level: 3
+    overrides:
+      public_reasoning: {enabled: false}
+      culture_of_error: {enabled: false}
+      collective_reveal: {enabled: false}

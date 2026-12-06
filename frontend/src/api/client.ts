@@ -1,4 +1,4 @@
-import type { CommandType, ServerInfo, Snapshot } from "./types";
+import type { CommandType, ServerInfo, Snapshot, LearnerMove } from "./types";
 
 export class ApiError extends Error {
   constructor(
@@ -119,11 +119,18 @@ export const api = {
       token,
       body: { round_id: roundId, text },
     }),
-  dialogue: (roomId: string, token: string, roundId: string, requestId: string, message: string) =>
+  dialogue: (
+    roomId: string,
+    token: string,
+    roundId: string,
+    requestId: string,
+    message: string,
+    move?: LearnerMove,
+  ) =>
     request<{ role: string; text: string; mode: string | null }>(
       "POST",
       `/api/rooms/${roomId}/me/dialogue`,
-      { token, body: { round_id: roundId, request_id: requestId, message } },
+      { token, body: { round_id: roundId, request_id: requestId, message, move: move ?? null } },
     ),
   help: (roomId: string, token: string, on: boolean) =>
     request<void>("POST", `/api/rooms/${roomId}/me/help`, { token, body: { on } }),

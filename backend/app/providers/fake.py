@@ -16,6 +16,7 @@ from app.providers.base import (
     ConceptResult,
     CuratorInput,
     CuratorOutput,
+    CuratorResponse,
     TutorContext,
     TutorOutput,
     Usage,
@@ -108,6 +109,21 @@ def _jaccard(a: set[str], b: set[str]) -> float:
     return len(a & b) / len(a | b)
 
 
+# Deterministic ladder replies (CR-002 §4.3). Generic on purpose: they scaffold a
+# robotics-flavoured question without writing the learner's answer.
+_LADDER_REPLY = {
+    2: "A small hint: think about how you'd steer if you were walking with your eyes "
+    "closed. What would you need to know, and how would you find it out?",
+    3: "Let's shrink it: predict what happens if one wheel turns just slightly slower than "
+    "the other. Which way does the robot drift?",
+    4: "Here's a basic idea you may need first: a feedback loop MEASURES what actually "
+    "happened, COMPARES it with what you wanted, and ADJUSTS. How could that apply here?",
+    5: "A related worked example: a thermostat reads the room temperature, sees it's 2 "
+    "degrees below the target, and turns the heat up until the gap closes. What would the "
+    "robot's version of 'temperature' be?",
+}
+
+
 class FakeProvider:
     name = "fake"
 
@@ -134,6 +150,19 @@ class FakeProvider:
                 "watch for to check it?",
                 mode="scaffold",
                 readiness="unknown",
+            )
+        elif ctx.strategy == "extension_question" and (ctx.learner_move or turn > 0):
+            out = TutorOutput(
+                message="Here's a stretch: where would your idea stop working? Think of a "
+                "boundary case, and what you'd trade off to handle it.",
+                mode="extend",
+                readiness="ready",
+            )
+        elif ctx.scaffold_level >= 2:
+            out = TutorOutput(
+                message=_LADDER_REPLY[min(ctx.scaffold_level, 5)],
+                mode="scaffold",
+                readiness="developing",
             )
         elif any(a in text for a in ABSOLUTES):
             word = next(a for a in ABSOLUTES if a in text)
@@ -233,9 +262,31 @@ class FakeProvider:
                     "prompt": "What does each approach assume? Where would each one break down?",
                     "presenter_notes": "Ask the room to argue for the approach they did NOT "
                     "write. Look for the hidden assumption.",
+                    "move": "challenge_assumption",
                 }
             )
             cue = "Start with the contrast: ask what each answer assumes."
+            # 1b. Show Call: the answer with the most explicit reasoning, outside the pair.
+            if "show_call" in inp.allowed_slide_types and len(rs) >= 4:
+                used = {best[1], best[2]}
+
+                def reasoning(r: CuratorResponse) -> tuple[int, int, int]:
+                    t = r.final.lower()
+                    return (sum(e in t for e in EVIDENCE), int(r.revised), len(words[r.id]))
+
+                pick = max((r for r in rs if r.id not in used), key=reasoning)
+                slides.append(
+                    {
+                        "type": "show_call",
+                        "title": "Let's build on this one",
+                        "response_id": pick.id,
+                        "prompt": "What is this answer doing well? What would you add or test?",
+                        "follow_up": "Which part would you check first, and how?",
+                        "presenter_notes": "Chosen for visible reasoning, not as the right "
+                        "answer. Ask for additions before critiques.",
+                        "move": "build_on",
+                    }
+                )
         elif len(rs) == 1:
             slides.append(
                 {
@@ -248,7 +299,7 @@ class FakeProvider:
             )
 
         # 2. Expected misconception that real responses appear to share.
-        for m in inp.expected_misconceptions:
+        for m in inp.expected_misconceptions if "misconception" in inp.allowed_slide_types else []:
             mw = content_words(m)
             hits = [r.id for r in rs if len(mw & words[r.id]) >= 2]
             if hits:
@@ -261,6 +312,7 @@ class FakeProvider:
                         "response_ids": hits[:20],
                         "presenter_notes": f"About {len(hits)} response(s) lean on this idea "
                         "(approximate keyword match). Do not single anyone out.",
+                        "move": "propose_experiment",
                     }
                 )
                 break
@@ -277,6 +329,7 @@ class FakeProvider:
                     "concept_id": target.id,
                     "body": target.anchor or "",
                     "presenter_notes": "Connect the room's hypotheses to this idea.",
+                    "move": "connect_concepts",
                 }
             )
         if not slides:

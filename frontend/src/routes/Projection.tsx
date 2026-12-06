@@ -56,7 +56,13 @@ export function Projection() {
               {room.phase === "REVISE" ? "revised" : "answered"}
             </span>
           </div>
-          {room.phase === "THINK" ? <p className="proj-hint">On your own first: no AI, no neighbours, just your best idea.</p> : null}
+          {room.phase === "THINK" ? (
+            <p className="proj-hint">
+              {room.node.type === "retrieval"
+                ? "From memory: no notes, no AI. Gaps are useful to find."
+                : "On your own first: no AI, no neighbours, just your best idea."}
+            </p>
+          ) : null}
           {room.phase === "DIALOGUE" ? <p className="proj-hint">Explore your reasoning privately on your device.</p> : null}
           {room.paused ? <p className="banner">Paused</p> : null}
         </div>

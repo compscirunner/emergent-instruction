@@ -75,6 +75,15 @@ LOBBY → PRESENTING → THINK → [SCAN] → DIALOGUE → REVISE → CURATE →
 
 When a node has a `knowledge_scan` rubric, discussion opens with a **knowledge reveal**. It is an anonymous slide showing which key ideas already show up in the room, bands of reasoning ("Fresh explorer" … "Resident wizard"), and coverage. Bands describe answers, not people. Every count is computed on the server from validated per-answer assessments. Any evidence quote the assessor gives must actually appear in the answer, or that claim is downgraded. Groups smaller than `min_public_group_size` get no breakdown, and adjacent bands merge until every bucket holds at least `min_public_band_count` answers. The presenter sees a private card with denominators and can dismiss the scan. Students can opt out of room summaries when they join. The facilitator can also answer the question from a second tab (**Answer as participant**); the room never waits for them.
 
+CR-002 adds teaching strategies on top of this:
+- **Help ladder.** In DIALOGUE, students can press **Give me a hint**, **Explain the basics** or **Make it harder**. The server picks a rung on a 1–5 ladder: a clarifying question, an analogy, a smaller sub-problem, a plain explanation of the missing basics, or a worked example on a *related* problem. The tutor follows that rung. It never writes the answer to the actual question. Students never see their level.
+- **Show Call.** Discussion can project one real, anonymous answer that the author agreed to share, with a question that invites the room to build on it.
+- **Screens down.** DISCUSSION is screens-down by default: private tutoring stops. The presenter can also turn this on at any time, for example for a physical demo. Help requests still get through.
+- **Retrieval rounds.** `type: retrieval` lesson nodes ask a question to answer from memory, with no AI. They run THINK, then the optional scan, then CURATE, then DISCUSSION_READY, with no extra clicks. They are recorded as a separate kind of round.
+- **Notes.** The presenter can type an observation or open question into the backlog.
+
+Lessons switch these on and off with `policy.strategies`. Only strategy ids already in the registry are accepted; a lesson cannot add prompts or code.
+
 The instructor can pause, extend, advance, skip the AI, swap in simple slides, choose the next lesson node, or end at any time. None of that needs the AI.
 
 ## Lessons
@@ -110,6 +119,10 @@ cd frontend && npm run typecheck && npm test && npm run build
 CR-001 ([`docs/emergent-instruction-cr-001.md`](docs/emergent-instruction-cr-001.md)):
 - [x] **Slice 1, knowledge scan:** rubric in lesson YAML, the SCAN phase, the assessor (fake plus BYOK), server-side aggregation, the anonymous reveal, small-cell suppression, and facilitator-as-participant.
 - [ ] Slice 2, comparator · Slice 3, human routing and invitations · Slice 4, curriculum and reflection · Slice 5, hardening.
+
+CR-002 ([`docs/emergent-instruction-cr-002.md`](docs/emergent-instruction-cr-002.md)):
+- [x] **Slice 1, strategies:** the typed registry, the help ladder, Show Call and discussion-move tags, screens-down mode, retrieval rounds, and facilitator notes.
+- [ ] Slice 2, model pool · Slice 3, corpus and comparators · Slice 4, synthesis · Slice 5, reciprocal reasoning · Slice 6, hardening.
 
 MVP:
 

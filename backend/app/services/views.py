@@ -51,6 +51,7 @@ def _room_common(engine: Engine, room: Room) -> dict[str, Any]:
         "paused": room.paused,
         "remaining_seconds": _remaining(room, engine.clock()),
         "round_id": room.round_id,
+        "quiet": engine.is_quiet(room),
         "node": {
             "id": node.id,
             "title": node.title,
@@ -77,6 +78,7 @@ def _presenter_slide(sl: Slide | None, index: int | None = None, total: int | No
         "content": json.loads(sl.content_json),
         "presenter_notes": sl.presenter_notes,
         "provenance": sl.provenance,
+        "move": sl.move,
         "source_count": len(json.loads(sl.source_ids_json)),
         "index": index,
         "total": total,
@@ -279,8 +281,11 @@ def participant_view(s: Session, engine: Engine, room: Room, pid: str) -> dict[s
             "dialogue": [{"role": t.role, "text": t.text, "mode": t.mode} for t in turns],
             "dialogue_done": bool(r and r.dialogue_done),
             "tutor_turns_left": max(0, lesson.policy.max_tutor_turns - used),
-            "tutor_available": engine.ai_enabled and p.ai_consent,
-            "reflection_prompts": REFLECTION_PROMPTS if not p.ai_consent else [],
+            "kind": rnd.kind,
+            "tutor_available": engine.ai_enabled and p.ai_consent and rnd.kind != "retrieval",
+            "reflection_prompts": (
+                REFLECTION_PROMPTS if not p.ai_consent and rnd.kind != "retrieval" else []
+            ),
         }
     return {
         "role": "participant",

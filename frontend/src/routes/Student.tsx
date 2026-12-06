@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Navigate, useParams } from "react-router";
 import { api, ApiError, newId, type ParticipantAction } from "../api/client";
-import type { ParticipantRound, ParticipantSnapshot } from "../api/types";
+import type { ParticipantRound, ParticipantSnapshot, LearnerMove } from "../api/types";
 import { ErrorNote, PhaseBadge, Timer, useDebounced } from "../components/common";
 import { SlideView } from "../slides/Slide";
 import { loadParticipant } from "../session/storage";
@@ -69,7 +69,11 @@ function Think({ ctx }: { ctx: Ctx }) {
   return (
     <section className="panel">
       <h2 className="question">{round.question}</h2>
-      <p className="hint">Answer on your own first. A rough idea is fine; there's no penalty for being wrong.</p>
+      <p className="hint">
+        {round.kind === "retrieval"
+          ? "From memory: no notes, no AI. Write what you can; gaps are useful to find."
+          : "Answer on your own first. A rough idea is fine; there's no penalty for being wrong."}
+      </p>
       <label htmlFor="initial" className="sr-only">
         Your answer
       </label>
@@ -102,6 +106,12 @@ function Think({ ctx }: { ctx: Ctx }) {
   );
 }
 
+const MOVE_LABEL: Record<LearnerMove, string> = {
+  hint: "Give me a hint",
+  explain_basics: "Explain the basics",
+  harder: "Make it harder",
+};
+
 function Dialogue({ ctx, paused }: { ctx: Ctx; paused: boolean }) {
   const { round } = ctx;
   const [message, setMessage] = useState("");
@@ -111,11 +121,11 @@ function Dialogue({ ctx, paused }: { ctx: Ctx; paused: boolean }) {
   const opened = useRef(false);
   const end = useRef<HTMLDivElement>(null);
 
-  const send = async (text: string, requestId = newId()) => {
-    setPending(text);
+  const send = async (text: string, requestId = newId(), move?: LearnerMove) => {
+    setPending(text || (move ? MOVE_LABEL[move] : ""));
     setError(null);
     try {
-      await api.dialogue(ctx.roomId, ctx.token, round.id, requestId, text);
+      await api.dialogue(ctx.roomId, ctx.token, round.id, requestId, text, move);
       setMessage("");
     } catch (e) {
       setError(e as ApiError);
@@ -189,6 +199,21 @@ function Dialogue({ ctx, paused }: { ctx: Ctx; paused: boolean }) {
                 Send
               </button>
             </form>
+          ) : null}
+          {!round.dialogue_done && round.tutor_turns_left > 0 ? (
+            <div className="row wrap moves" role="group" aria-label="Ask the tutor for">
+              {(Object.keys(MOVE_LABEL) as LearnerMove[]).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  className="ghost small"
+                  disabled={pending !== null || paused}
+                  onClick={() => void send(message.trim(), newId(), m)}
+                >
+                  {MOVE_LABEL[m]}
+                </button>
+              ))}
+            </div>
           ) : null}
           <p className="muted small">
             {round.tutor_turns_left} tutor question{round.tutor_turns_left === 1 ? "" : "s"} left.
@@ -340,6 +365,14 @@ export function Student() {
       <section className="panel center">
         <h2>This round is already underway</h2>
         <p className="muted">You joined after it started. Watch the discussion; you'll be in the next round.</p>
+      </section>
+    );
+  } else if (s.room.quiet && phase !== "THINK") {
+    body = (
+      <section className="panel center quiet" aria-live="polite">
+        <h2>Screens down</h2>
+        <p className="look-up">Look up and talk it through together.</p>
+        <p className="muted">Your device will be useful again in a moment. Help is still here if you need it.</p>
       </section>
     );
   } else if (phase === "THINK" && ctx) {

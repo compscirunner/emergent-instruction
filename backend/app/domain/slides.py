@@ -109,6 +109,15 @@ class KnowledgeRevealSlide(_Base):
     prompt: Body = ""
 
 
+class ShowCallSlide(_Base):
+    """CR-002 public_reasoning (Show Call): one real consented answer, analysed together."""
+
+    type: Literal["show_call"] = "show_call"
+    excerpt: Excerpt
+    prompt: Body  # a useful question, never a verdict
+    follow_up: Body = ""
+
+
 SlideContent = Annotated[
     AnchorSlide
     | QuestionSlide
@@ -119,7 +128,8 @@ SlideContent = Annotated[
     | ExperimentSlide
     | ExplorationSlide
     | SummarySlide
-    | KnowledgeRevealSlide,
+    | KnowledgeRevealSlide
+    | ShowCallSlide,
     Field(discriminator="type"),
 ]
 

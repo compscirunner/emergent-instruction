@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 
 from app.domain.lesson import Lesson, Node
 from app.domain.slides import validate_slide
+from app.domain.strategies import MOVE_STRATEGY, StrategySettings
 from app.providers.base import (
     CBridge,
     CContrast,
@@ -19,6 +20,7 @@ from app.providers.base import (
     CMisconception,
     CQuestion,
     CQuote,
+    CShowCall,
     CSummary,
     CuratorInput,
     CuratorOutput,
@@ -114,6 +116,7 @@ class SlideDraft:
     presenter_notes: str | None
     source_ids: list[str]
     provenance: str
+    move: str | None = None  # CR-002 discussion-move tag (presenter-only metadata)
 
 
 def allowed_next(lesson: Lesson, node: Node) -> list[NodeOption]:
@@ -121,6 +124,27 @@ def allowed_next(lesson: Lesson, node: Node) -> list[NodeOption]:
         NodeOption(id=n.id, title=n.title, type=n.type, anchor=n.anchor)
         for n in (lesson.node(i) for i in node.next)
     ]
+
+
+# Generated slide types and the strategy each depends on (None = always allowed).
+SLIDE_STRATEGY: dict[str, str | None] = {
+    "contrast": None,
+    "quote": None,
+    "question": None,
+    "bridge": None,
+    "exploration": None,
+    "summary": None,
+    "misconception": "culture_of_error",
+    "show_call": "public_reasoning",
+}
+
+
+def allowed_slide_types(st: StrategySettings) -> list[str]:
+    return [t for t, sid in SLIDE_STRATEGY.items() if sid is None or st.active(sid)]
+
+
+def allowed_moves(st: StrategySettings) -> list[str]:
+    return [m for m in MOVE_STRATEGY if st.move_allowed(m)]
 
 
 def build_input(lesson: Lesson, node: Node, snap: Snapshot, remaining: int) -> CuratorInput:
@@ -142,6 +166,9 @@ def build_input(lesson: Lesson, node: Node, snap: Snapshot, remaining: int) -> C
         total_participants=snap.eligible_count,
         allowed_next=allowed_next(lesson, node),
         remaining_seconds=remaining,
+        round_kind="retrieval" if node.type == "retrieval" else "inquiry",
+        allowed_slide_types=allowed_slide_types(lesson.policy.strategies),
+        allowed_moves=allowed_moves(lesson.policy.strategies),
     )
 
 
@@ -180,8 +207,13 @@ def slides_from_output(
         raise CurationRejected(f"next_node_id '{out.next_node_id}' not allowed")
 
     prov = f"curator:{provider}"
+    strategies = lesson.policy.strategies
+    permitted = set(allowed_slide_types(strategies))
     drafts: list[SlideDraft] = []
     for sl in out.slides:
+        if sl.type not in permitted:
+            continue  # registry-disabled strategy: drop the suggestion, keep the rest
+        move = sl.move if strategies.move_allowed(sl.move) else None
         notes = sl.presenter_notes or None
         content: dict
         sources: list[str] = []
@@ -233,11 +265,23 @@ def slides_from_output(
                 }
             case CSummary():
                 content = {"type": "summary", "title": sl.title, "points": sl.points}
+            case CShowCall():
+                sources = check_ids([sl.response_id])
+                content = {
+                    "type": "show_call",
+                    "title": sl.title,
+                    "excerpt": _excerpts(sources, snap)[0],
+                    "prompt": sl.prompt,
+                    "follow_up": sl.follow_up,
+                    "note": "Shared anonymously to think with, not to judge",
+                }
         try:
             content = validate_slide(content)
         except ValueError as exc:
             raise CurationRejected(f"slide failed schema validation: {exc}") from exc
-        drafts.append(SlideDraft(content, notes, sources, prov))
+        drafts.append(SlideDraft(content, notes, sources, prov, move))
+    if not drafts:
+        raise CurationRejected("no slides permitted by the lesson's strategies")
     return drafts, out.next_node_id
 
 

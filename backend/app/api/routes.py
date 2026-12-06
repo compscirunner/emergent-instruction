@@ -22,6 +22,7 @@ from app.db.models import (
     Slide,
 )
 from app.domain.lesson import LessonError, load_lesson_yaml
+from app.domain.strategies import LearnerMove
 from app.services.auth import Principal, RateLimiter, resolve
 from app.services.engine import ApiError, Engine
 from app.services.hub import Conn
@@ -220,6 +221,9 @@ class Command(BaseModel):
         "end",
         "dismiss_help",
         "dismiss_knowledge",
+        "quiet_on",
+        "quiet_off",
+        "note",
     ]
     expected_revision: int | None = None
     idempotency_key: str | None = Field(default=None, max_length=64)
@@ -292,6 +296,7 @@ def export(room_id: str, p: PrincipalDep, engine: EngineDep) -> dict[str, Any]:
                 {
                     "seq": rnd.seq,
                     "node_id": rnd.node_id,
+                    "kind": rnd.kind,
                     "curation_source": rnd.curation_source,
                     "knowledge": knowledge,
                     "responses": [
@@ -363,6 +368,7 @@ class DialogueIn(BaseModel):
     round_id: str = Field(max_length=32)
     request_id: str = Field(min_length=8, max_length=64)
     message: str = Field(default="", max_length=4000)
+    move: LearnerMove | None = None  # CR-002 ladder controls; anything else is a 422
 
 
 @router.post("/rooms/{room_id}/me/dialogue")
@@ -374,7 +380,7 @@ async def dialogue(
     if not limiter_of(request).allow(f"tutor:{p.participant_id}", 20):
         raise ApiError(429, "rate_limited")
     return await engine.dialogue(
-        room_id, p.participant_id, body.round_id, body.request_id, body.message
+        room_id, p.participant_id, body.round_id, body.request_id, body.message, body.move
     )
 
 

@@ -8,7 +8,9 @@ from __future__ import annotations
 
 from typing import Annotated, Literal, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from app.domain.strategies import MOVE_STRATEGY, LearnerMove
 
 TutorMode = Literal["clarify", "challenge", "scaffold", "extend", "reflect"]
 Readiness = Literal["unknown", "developing", "ready"]
@@ -48,6 +50,11 @@ class TutorContext(BaseModel):
     max_turns: int
     remaining_seconds: int
     focus: TutorFocus | None = None
+    # CR-002 scaffold ladder: decided by the server, advisory to the model.
+    scaffold_level: int = 1
+    strategy: str = "clarify_assumption"
+    strategy_guidance: str = ""
+    learner_move: LearnerMove | None = None
 
 
 class TutorFocus(BaseModel):
@@ -92,6 +99,10 @@ class CuratorInput(BaseModel):
     total_participants: int
     allowed_next: list[NodeOption]
     remaining_seconds: int
+    # CR-002: what the server will accept back (registry-enforced, advisory to the model)
+    round_kind: Literal["inquiry", "retrieval"] = "inquiry"
+    allowed_slide_types: list[str] = Field(default_factory=list)
+    allowed_moves: list[str] = Field(default_factory=list)
 
 
 Short = Annotated[str, Field(max_length=150)]
@@ -101,6 +112,12 @@ class _CSlide(BaseModel):
     model_config = ConfigDict(extra="ignore")
     title: str = Field(min_length=1, max_length=100)
     presenter_notes: str = Field(default="", max_length=300)
+    move: str | None = None  # discussion-move tag; unknown values are dropped, not fatal
+
+    @field_validator("move", mode="before")
+    @classmethod
+    def _known_move(cls, v: object) -> str | None:
+        return v if isinstance(v, str) and v in MOVE_STRATEGY else None
 
 
 class CContrast(_CSlide):
@@ -141,13 +158,20 @@ class CExploration(_CSlide):
     steps: list[Short] = Field(default_factory=list, max_length=3)
 
 
+class CShowCall(_CSlide):
+    type: Literal["show_call"]
+    response_id: str
+    prompt: str = Field(max_length=300)
+    follow_up: str = Field(default="", max_length=300)
+
+
 class CSummary(_CSlide):
     type: Literal["summary"]
     points: list[Short] = Field(min_length=1, max_length=4)
 
 
 CuratorSlide = Annotated[
-    CContrast | CQuote | CMisconception | CQuestion | CBridge | CExploration | CSummary,
+    CContrast | CQuote | CMisconception | CQuestion | CBridge | CExploration | CSummary | CShowCall,
     Field(discriminator="type"),
 ]
 

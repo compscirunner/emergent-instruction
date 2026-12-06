@@ -112,6 +112,12 @@ class Response(Base):
     revised_unchanged: Mapped[bool] = mapped_column(Boolean, default=False)
     revised_at: Mapped[float | None] = mapped_column(Float, nullable=True)
     dialogue_done: Mapped[bool] = mapped_column(Boolean, default=False)
+    # CR-004 dispositions: how they chose to respond (answered | uncertain | ... | pass) and
+    # how they revised (changed | retained | undecided | pass). NULL = not yet decided.
+    initial_disposition: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    revised_disposition: Mapped[str | None] = mapped_column(String(12), nullable=True)
+    # CR-004 exposure provenance, e.g. facilitator_prepared. NULL = no recorded exposure.
+    exposure: Mapped[str | None] = mapped_column(String(24), nullable=True)
     __table_args__ = (UniqueConstraint("round_id", "participant_id"),)
 
 

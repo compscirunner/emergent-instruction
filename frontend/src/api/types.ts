@@ -56,7 +56,7 @@ export interface KnowledgeState {
   status: "pending" | "complete" | "partial" | "unavailable" | "timeout" | "skipped" | "dismissed";
   rubric_version: number;
   provenance: string | null;
-  counts: Record<string, number | boolean>;
+  counts: Record<string, number | boolean | Record<string, number>>;
   assessed?: number;
   public_count: number;
   coverage: { demonstrated: number; total: number } | null;
@@ -108,6 +108,8 @@ export interface Progress {
   dialogue_done: number;
   revised: number;
   ai_opt_out: number;
+  dispositions: Partial<Record<Disposition | "not_submitted", number>>;
+  revised_dispositions: Partial<Record<RevisedDisposition, number>>;
 }
 
 export interface InstructorSnapshot {
@@ -137,6 +139,16 @@ export interface DialogueTurn {
 
 export type AnswerStatus = "draft" | "submitted" | "abstained";
 
+/** CR-004: how someone chose to respond. A pass is not wrong; not_submitted is system-set. */
+export type Disposition =
+  | "answered"
+  | "uncertain"
+  | "insufficient_information"
+  | "question_unclear"
+  | "premise_challenged"
+  | "pass";
+export type RevisedDisposition = "changed" | "retained" | "undecided" | "pass";
+
 export type LearnerMove = "hint" | "explain_basics" | "harder";
 
 export interface ParticipantRound {
@@ -144,8 +156,18 @@ export interface ParticipantRound {
   kind: "inquiry" | "retrieval";
   eligible: boolean;
   question: string | null;
-  initial: { text: string; status: AnswerStatus } | null;
-  revised: { text: string; status: AnswerStatus; unchanged: boolean } | null;
+  initial: {
+    text: string;
+    status: AnswerStatus;
+    disposition: Disposition | "not_submitted" | null;
+    exposure: string | null;
+  } | null;
+  revised: {
+    text: string;
+    status: AnswerStatus;
+    unchanged: boolean;
+    disposition: RevisedDisposition | null;
+  } | null;
   dialogue: DialogueTurn[];
   dialogue_done: boolean;
   tutor_turns_left: number;

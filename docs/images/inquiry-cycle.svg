@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 440" width="1000" height="440" font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <title>One inquiry cycle in Emergent Instruction</title>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#64748b"/>
+    </marker>
+  </defs>
+  <rect width="1000" height="440" rx="18" fill="#ffffff"/>
+
+  <!-- heading and legend -->
+  <text x="24" y="44" font-size="24" font-weight="700" fill="#0f172a">One inquiry cycle</text>
+  <text x="24" y="70" font-size="14" fill="#475569">Humans first, AI second, humans together. The engine runs every step between the two facilitator clicks.</text>
+  <rect x="704" y="30" width="14" height="14" rx="3" fill="#f59e0b"/>
+  <text x="724" y="42" font-size="13" fill="#334155">Human thinking</text>
+  <rect x="842" y="30" width="14" height="14" rx="3" fill="#0d9488"/>
+  <text x="862" y="42" font-size="13" fill="#334155">AI support</text>
+
+  <!-- card 1: think -->
+  <g transform="translate(24,100)">
+    <rect width="168" height="170" rx="12" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.5"/>
+    <rect width="168" height="8" rx="4" fill="#f59e0b"/>
+    <text x="14" y="36" font-size="13" font-weight="700" fill="#b45309">1 · HUMAN</text>
+    <text x="14" y="60" font-size="17" font-weight="700" fill="#0f172a">Think alone</text>
+    <text x="14" y="88" font-size="12.5" fill="#334155">Everyone answers</text>
+    <text x="14" y="106" font-size="12.5" fill="#334155">independently.</text>
+    <text x="14" y="128" font-size="12.5" fill="#334155">No AI, no peer answers.</text>
+    <text x="14" y="150" font-size="12.5" fill="#334155">Pass or "unsure" is fine.</text>
+  </g>
+
+  <!-- card 2: scan -->
+  <g transform="translate(220,100)">
+    <rect width="168" height="170" rx="12" fill="#f0fdfa" stroke="#0d9488" stroke-width="1.5" stroke-dasharray="6 4"/>
+    <rect width="168" height="8" rx="4" fill="#0d9488"/>
+    <text x="14" y="36" font-size="13" font-weight="700" fill="#0f766e">2 · AI · OPTIONAL</text>
+    <text x="14" y="60" font-size="17" font-weight="700" fill="#0f172a">Map the room</text>
+    <text x="14" y="88" font-size="12.5" fill="#334155">Frozen answers checked</text>
+    <text x="14" y="106" font-size="12.5" fill="#334155">against key ideas.</text>
+    <text x="14" y="128" font-size="12.5" fill="#334155">Anonymous totals only,</text>
+    <text x="14" y="150" font-size="12.5" fill="#334155">never grades.</text>
+  </g>
+
+  <!-- card 3: dialogue -->
+  <g transform="translate(416,100)">
+    <rect width="168" height="170" rx="12" fill="#f0fdfa" stroke="#0d9488" stroke-width="1.5"/>
+    <rect width="168" height="8" rx="4" fill="#0d9488"/>
+    <text x="14" y="36" font-size="13" font-weight="700" fill="#0f766e">3 · AI · PRIVATE</text>
+    <text x="14" y="60" font-size="17" font-weight="700" fill="#0f172a">Explore</text>
+    <text x="14" y="88" font-size="12.5" fill="#334155">A Socratic tutor asks</text>
+    <text x="14" y="106" font-size="12.5" fill="#334155">one question at a time.</text>
+    <text x="14" y="128" font-size="12.5" fill="#334155">Hints on request.</text>
+    <text x="14" y="150" font-size="12.5" fill="#334155">Never writes the answer.</text>
+  </g>
+
+  <!-- card 4: revise -->
+  <g transform="translate(612,100)">
+    <rect width="168" height="170" rx="12" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.5"/>
+    <rect width="168" height="8" rx="4" fill="#f59e0b"/>
+    <text x="14" y="36" font-size="13" font-weight="700" fill="#b45309">4 · HUMAN</text>
+    <text x="14" y="60" font-size="17" font-weight="700" fill="#0f172a">Revise</text>
+    <text x="14" y="88" font-size="12.5" fill="#334155">Change, keep, or stay</text>
+    <text x="14" y="106" font-size="12.5" fill="#334155">undecided.</text>
+    <text x="14" y="128" font-size="12.5" fill="#334155">The first answer is</text>
+    <text x="14" y="150" font-size="12.5" fill="#334155">never overwritten.</text>
+  </g>
+
+  <!-- card 5: discuss -->
+  <g transform="translate(808,100)">
+    <rect width="168" height="170" rx="12" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.5"/>
+    <rect width="84" height="8" rx="4" fill="#0d9488"/>
+    <rect x="84" width="84" height="8" rx="4" fill="#f59e0b"/>
+    <text x="14" y="36" font-size="13" font-weight="700" fill="#b45309">5 · TOGETHER</text>
+    <text x="14" y="60" font-size="17" font-weight="700" fill="#0f172a">Discuss</text>
+    <text x="14" y="88" font-size="12.5" fill="#334155">AI drafts slides from</text>
+    <text x="14" y="106" font-size="12.5" fill="#334155">real, consented answers.</text>
+    <text x="14" y="128" font-size="12.5" fill="#334155">Screens down; people</text>
+    <text x="14" y="150" font-size="12.5" fill="#334155">talk it through.</text>
+  </g>
+
+  <!-- forward arrows -->
+  <g stroke="#64748b" stroke-width="2" fill="none" marker-end="url(#arrow)">
+    <line x1="194" y1="185" x2="217" y2="185"/>
+    <line x1="390" y1="185" x2="413" y2="185"/>
+    <line x1="586" y1="185" x2="609" y2="185"/>
+    <line x1="782" y1="185" x2="805" y2="185"/>
+    <!-- loop back -->
+    <path d="M892,272 L892,320 L108,320 L108,276"/>
+  </g>
+  <rect x="330" y="306" width="340" height="28" rx="14" fill="#ffffff"/>
+  <text x="500" y="325" font-size="13" text-anchor="middle" fill="#475569">Next question: the facilitator picks, the AI suggests</text>
+
+  <!-- facilitator strip -->
+  <rect x="24" y="356" width="952" height="62" rx="12" fill="#eef2ff" stroke="#c7d2fe"/>
+  <text x="44" y="383" font-size="14" font-weight="700" fill="#3730a3">Facilitator's required clicks per cycle</text>
+  <circle cx="54" cy="401" r="10" fill="#4f46e5"/>
+  <text x="54" y="405.5" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">1</text>
+  <text x="72" y="406" font-size="13" fill="#1e1b4b">Launch inquiry</text>
+  <circle cx="200" cy="401" r="10" fill="#4f46e5"/>
+  <text x="200" y="405.5" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">2</text>
+  <text x="218" y="406" font-size="13" fill="#1e1b4b">Start discussion</text>
+  <text x="370" y="406" font-size="13" fill="#475569">Pause, extend, skip the AI or use simple slides at any time. The class never waits on the AI.</text>
+</svg>

@@ -21,6 +21,7 @@ from app.db.models import (
     Round,
     Slide,
 )
+from app.domain.dispositions import Disposition
 from app.domain.lesson import LessonError, load_lesson_yaml
 from app.domain.strategies import LearnerMove
 from app.services.auth import Principal, RateLimiter, resolve
@@ -304,8 +305,11 @@ def export(room_id: str, p: PrincipalDep, engine: EngineDep) -> dict[str, Any]:
                             "alias": people.get(r.participant_id),
                             "initial": r.initial_text,
                             "initial_status": r.initial_status,
+                            "initial_disposition": r.initial_disposition,
+                            "exposure": r.exposure,
                             "revised": r.revised_text,
                             "revised_status": r.revised_status,
+                            "revised_disposition": r.revised_disposition,
                             "dialogue_turns": s.query(DialogueTurn)
                             .filter_by(round_id=rnd.id, participant_id=r.participant_id)
                             .count(),
@@ -341,6 +345,8 @@ async def delete_room(room_id: str, p: PrincipalDep, engine: EngineDep) -> None:
 class Act(BaseModel):
     round_id: str = Field(max_length=32)
     text: str = Field(default="", max_length=10_000)
+    # CR-004: only meaningful for submit_initial; anything outside the allowlist is a 422.
+    disposition: Disposition | None = None
 
 
 ParticipantAction = Literal[
@@ -351,6 +357,7 @@ ParticipantAction = Literal[
     "draft_revised",
     "submit_revised",
     "unchanged_revised",
+    "undecided_revised",
     "abstain_revised",
 ]
 
@@ -361,7 +368,9 @@ async def participant_action(
 ) -> None:
     require(p, "participant")
     assert p.participant_id is not None
-    await engine.participant_action(room_id, p.participant_id, body.round_id, action, body.text)
+    await engine.participant_action(
+        room_id, p.participant_id, body.round_id, action, body.text, body.disposition
+    )
 
 
 class DialogueIn(BaseModel):

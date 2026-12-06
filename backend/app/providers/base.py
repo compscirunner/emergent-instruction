@@ -37,6 +37,9 @@ class Usage(BaseModel):
 class TutorTurn(BaseModel):
     role: Literal["student", "tutor"]
     text: str
+    # Tutor turns only: replayed so the model sees its own full reply format each turn.
+    mode: str | None = None
+    readiness: str | None = None
 
 
 class TutorContext(BaseModel):
@@ -45,6 +48,8 @@ class TutorContext(BaseModel):
     context: str | None = None
     original_answer: str  # "" when the student abstained or never submitted
     answer_status: Literal["submitted", "abstained", "draft"]
+    # CR-004: how they chose to respond (answered, uncertain, premise_challenged, pass, ...)
+    disposition: str | None = None
     dialogue: list[TutorTurn]
     tutor_turns_used: int
     max_turns: int
@@ -80,6 +85,9 @@ class CuratorResponse(BaseModel):
     initial: str
     final: str
     revised: bool
+    # CR-004: answered | uncertain | insufficient_information | question_unclear |
+    # premise_challenged. Dispositions are contributions, never errors.
+    disposition: str = "answered"
 
 
 class NodeOption(BaseModel):

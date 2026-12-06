@@ -38,7 +38,7 @@ export function Join() {
 
   return (
     <main className="narrow">
-      <h1>Join the class</h1>
+      <h1>Join the session</h1>
       <form onSubmit={join} className="card">
         <label htmlFor="code">Room code</label>
         <input
@@ -60,7 +60,7 @@ export function Join() {
           required
         />
         <p className="hint">
-          Your name is only visible to the instructor. Nothing on the shared screen identifies you.
+          Your name is only visible to the facilitator. Nothing on the shared screen identifies you.
         </p>
 
         <fieldset className="consent">

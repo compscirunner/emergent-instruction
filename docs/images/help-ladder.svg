@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 420" width="1000" height="420" font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <title>The tutor's help ladder</title>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#475569"/>
+    </marker>
+  </defs>
+  <rect width="1000" height="420" rx="18" fill="#ffffff"/>
+  <text x="24" y="44" font-size="24" font-weight="700" fill="#0f172a">The help ladder</text>
+  <text x="24" y="70" font-size="14" fill="#475569">The server picks the rung for every tutor turn; the model follows it. Learners never see their level.</text>
+
+  <!-- steps: each block rises 42px -->
+  <g>
+    <rect x="24"  y="300" width="186" height="80" rx="8" fill="#ccfbf1"/>
+    <rect x="214" y="258" width="186" height="122" rx="8" fill="#99f6e4"/>
+    <rect x="404" y="216" width="186" height="164" rx="8" fill="#5eead4"/>
+    <rect x="594" y="174" width="186" height="206" rx="8" fill="#2dd4bf"/>
+    <rect x="784" y="132" width="192" height="248" rx="8" fill="#14b8a6"/>
+  </g>
+  <g font-size="13" fill="#134e4a">
+    <text x="38" y="324" font-size="15" font-weight="700">1 · Ask</text>
+    <text x="38" y="346">One clarifying question;</text>
+    <text x="38" y="364">question an assumption</text>
+
+    <text x="228" y="282" font-size="15" font-weight="700">2 · Hint</text>
+    <text x="228" y="304">An analogy or a small</text>
+    <text x="228" y="322">nudge, nothing solved</text>
+
+    <text x="418" y="240" font-size="15" font-weight="700">3 · Simplify</text>
+    <text x="418" y="262">A smaller sub-problem</text>
+    <text x="418" y="280">or a prediction to make</text>
+
+    <text x="608" y="198" font-size="15" font-weight="700">4 · Explain basics</text>
+    <text x="608" y="220">State the missing idea</text>
+    <text x="608" y="238">plainly, then apply it</text>
+
+    <text x="798" y="156" font-size="15" font-weight="700" fill="#ffffff">5 · Worked example</text>
+    <text x="798" y="178" fill="#f0fdfa">On a RELATED problem,</text>
+    <text x="798" y="196" fill="#f0fdfa">then a fresh question</text>
+  </g>
+
+  <!-- stretch branch -->
+  <rect x="24" y="150" width="250" height="92" rx="10" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.5"/>
+  <text x="40" y="176" font-size="15" font-weight="700" fill="#92400e">Stretch</text>
+  <text x="40" y="198" font-size="13" fill="#78350f">Boundary case, counterexample</text>
+  <text x="40" y="216" font-size="13" fill="#78350f">or tradeoff, once understanding</text>
+  <text x="40" y="234" font-size="13" fill="#78350f">shows or "Make it harder"</text>
+  <line x1="110" y1="298" x2="110" y2="246" stroke="#475569" stroke-width="2" marker-end="url(#a)"/>
+
+  <!-- movement rules -->
+  <g font-size="13" fill="#334155">
+    <text x="330" y="100" font-weight="700" fill="#0f172a">Moves up when</text>
+    <text x="330" y="118">"Give me a hint" (+1), "Explain the basics" (to 4), or signs of being stuck</text>
+    <text x="330" y="140" font-weight="700" fill="#0f172a">Moves down when</text>
+    <text x="330" y="158">A substantive reply: back toward independence</text>
+  </g>
+  <text x="24" y="404" font-size="12.5" fill="#64748b">Never climbs one rung per message by itself. Lessons can cap the top rung (policy.strategies.max_scaffold_level). The tutor never writes the answer to the actual question.</text>
+</svg>

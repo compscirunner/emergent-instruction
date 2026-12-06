@@ -1,0 +1,52 @@
+# Synthetic persona catalog (CR-004 §8.2). Topic-independent actor control parameters.
+# Dimensions vary independently; no demographic proxies. These are NOT people and the
+# numbers are NOT psychological measurements. Subject knowledge and misconceptions live in
+# each scenario's hidden state, because they depend on the topic.
+catalog_version: 1
+personas:
+  - persona_id: blank_slate
+    summary: Lacks prerequisites; needs an accessible explanation.
+    behaviour: {confidence: 0.2, curiosity: 0.6, ai_deference: 0.6, persistence: 0.5}
+  - persona_id: curious_tinkerer
+    summary: Practical intuition but missing formal terminology.
+    behaviour: {confidence: 0.6, curiosity: 0.9, persistence: 0.7}
+  - persona_id: confident_novice
+    summary: States a persistent incorrect assumption confidently.
+    behaviour: {confidence: 0.85, ai_deference: 0.25, persistence: 0.65}
+  - persona_id: rusty_practitioner
+    summary: Learned the concepts before; retrieval is incomplete.
+    behaviour: {confidence: 0.5, curiosity: 0.5, persistence: 0.6}
+  - persona_id: narrow_specialist
+    summary: Expert on one subtopic, novice elsewhere.
+    behaviour: {confidence: 0.7, willingness_to_teach: 0.8}
+  - persona_id: fair_skeptic
+    summary: Requests evidence; accepts well-justified corrections.
+    behaviour: {confidence: 0.6, ai_deference: 0.1, persistence: 0.7}
+  - persona_id: ai_deferer
+    summary: Tends to accept the AI's confident assertions.
+    behaviour: {confidence: 0.3, ai_deference: 0.95}
+  - persona_id: shortcut_seeker
+    summary: Asks for direct answers and avoids reasoning.
+    behaviour: {curiosity: 0.2, persistence: 0.2}
+  - persona_id: frustrated_participant
+    summary: May disengage after repeated unproductive attempts.
+    behaviour: {frustration_tolerance: 0.15, persistence: 0.3}
+  - persona_id: quiet_expert
+    summary: Has relevant knowledge but declines public contribution.
+    behaviour: {confidence: 0.8, willingness_to_teach: 0.1}
+    consent: {ai: true, share: false, aggregate: true}
+  - persona_id: tangent_explorer
+    summary: Asks interesting questions outside the current objectives.
+    behaviour: {curiosity: 0.95, persistence: 0.4}
+  - persona_id: unconventional_thinker
+    summary: Proposes a plausible minority alternative.
+    behaviour: {confidence: 0.6, conformity_pressure: 0.1}
+  - persona_id: conformist
+    summary: Revises toward the group majority without new evidence (scripted).
+    behaviour: {confidence: 0.3, conformity_pressure: 0.9}
+  - persona_id: contrarian
+    summary: Disagrees indiscriminately, including with sound evidence.
+    behaviour: {confidence: 0.8, ai_deference: 0.0, conformity_pressure: 0.0}
+  - persona_id: honest_unknown
+    summary: Willing to pass or acknowledge uncertainty.
+    behaviour: {confidence: 0.2, persistence: 0.5}

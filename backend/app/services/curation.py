@@ -45,6 +45,7 @@ class SnapResponse:
     revised: bool
     share: bool
     ai: bool
+    disposition: str = "answered"  # CR-004; old snapshots default to answered
 
 
 @dataclass
@@ -160,7 +161,13 @@ def build_input(lesson: Lesson, node: Node, snap: Snapshot, remaining: int) -> C
         context=node.context,
         expected_misconceptions=node.expected_misconceptions,
         responses=[
-            CuratorResponse(id=r.rid, initial=r.initial, final=r.final, revised=r.revised)
+            CuratorResponse(
+                id=r.rid,
+                initial=r.initial,
+                final=r.final,
+                revised=r.revised,
+                disposition=r.disposition,
+            )
             for r in snap.for_ai()
         ],
         total_participants=snap.eligible_count,

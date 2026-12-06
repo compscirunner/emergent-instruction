@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -35,6 +35,13 @@ class Settings(BaseSettings):
     ai_timeout_seconds: float = 20.0
     ai_max_concurrency: int = 8
     ai_max_output_tokens: int = 700
+    # Extra JSON merged into every chat request, for server-specific switches, e.g.
+    # EI_AI_EXTRA_BODY='{"chat_template_kwargs": {"enable_thinking": false}}' for a
+    # reasoning model on llama.cpp/vLLM. Cannot override model, messages or response_format.
+    ai_extra_body: dict[str, Any] = {}
+    # Development only: append every model request and RAW reply (incl. rejected ones) as
+    # JSONL. Contains participant text and is NOT removed by room deletion or retention.
+    ai_io_log: Path | None = None
     room_token_budget: int = 250_000
     # Human-readable statement shown to students before they join.
     ai_data_notice: str = ""

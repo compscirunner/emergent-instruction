@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Navigate, useParams } from "react-router";
 import { api, ApiError, newId, type ParticipantAction } from "../api/client";
-import type { ParticipantRound, ParticipantSnapshot, LearnerMove } from "../api/types";
+import type { Disposition, ParticipantRound, ParticipantSnapshot, LearnerMove } from "../api/types";
 import { ErrorNote, PhaseBadge, Timer, useDebounced } from "../components/common";
 import { SlideView } from "../slides/Slide";
 import { loadParticipant } from "../session/storage";
@@ -17,11 +17,11 @@ interface Ctx {
 function useAction(ctx: Ctx) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
-  const run = async (action: ParticipantAction, text = "") => {
+  const run = async (action: ParticipantAction, text = "", disposition?: Disposition) => {
     setBusy(true);
     setError(null);
     try {
-      await api.act(ctx.roomId, ctx.token, action, ctx.round.id, text);
+      await api.act(ctx.roomId, ctx.token, action, ctx.round.id, text, disposition);
       await ctx.refresh();
     } catch (e) {
       setError(e as ApiError);
@@ -52,20 +52,47 @@ function useDraft(ctx: Ctx, action: "draft_initial" | "draft_revised", initial: 
   return { text, setText, status };
 }
 
+/** CR-004: honest ways to respond. Only a plain answer needs text; none of these is "wrong". */
+const DISPOSITION_LABEL: Record<Exclude<Disposition, "pass">, string> = {
+  answered: "This is my answer",
+  uncertain: "My best guess, but I'm unsure",
+  insufficient_information: "I'd need more information",
+  question_unclear: "The question is unclear to me",
+  premise_challenged: "I'm challenging the question itself",
+};
+
+const LOCKED_HEADING: Record<string, string> = {
+  answered: "Your answer is locked in",
+  uncertain: "Your best guess is locked in",
+  insufficient_information: "Noted: you'd need more information",
+  question_unclear: "Noted: the question was unclear",
+  premise_challenged: "Your challenge to the question is recorded",
+  pass: "You passed on this one",
+};
+
 function Think({ ctx }: { ctx: Ctx }) {
   const { round } = ctx;
   const initial = round.initial;
   const draft = useDraft(ctx, "draft_initial", initial?.text ?? "");
+  const [disposition, setDisposition] = useState<Exclude<Disposition, "pass">>("answered");
   const act = useAction(ctx);
   if (initial && initial.status !== "draft") {
+    const d = initial.disposition ?? (initial.status === "submitted" ? "answered" : "pass");
     return (
       <section className="panel">
-        <h2>{initial.status === "submitted" ? "Your answer is locked in" : "You passed on this one"}</h2>
-        {initial.status === "submitted" ? <p className="answer">{initial.text}</p> : null}
+        <h2>{LOCKED_HEADING[d] ?? "Recorded"}</h2>
+        {initial.text ? <p className="answer">{initial.text}</p> : null}
+        {initial.exposure === "facilitator_prepared" ? (
+          <p className="muted small">
+            Marked as a facilitator answer: you'd seen the lesson notes, so it's kept apart from the room's
+            first-answer counts.
+          </p>
+        ) : null}
         <p className="muted">Waiting for the rest of the room. Next you'll get to dig into your reasoning.</p>
       </section>
     );
   }
+  const needsText = disposition === "answered";
   return (
     <section className="panel">
       <h2 className="question">{round.question}</h2>
@@ -85,20 +112,35 @@ function Think({ ctx }: { ctx: Ctx }) {
         onChange={(e) => draft.setText(e.target.value)}
         placeholder="What do you think, and why?"
       />
+      <fieldset className="dispositions">
+        <legend className="small">How are you responding?</legend>
+        {(Object.keys(DISPOSITION_LABEL) as (keyof typeof DISPOSITION_LABEL)[]).map((d) => (
+          <label key={d} className="small">
+            <input
+              type="radio"
+              name="disposition"
+              value={d}
+              checked={disposition === d}
+              onChange={() => setDisposition(d)}
+            />{" "}
+            {DISPOSITION_LABEL[d]}
+          </label>
+        ))}
+      </fieldset>
       <div className="row">
         <span className="muted small" aria-live="polite">
           {draft.status === "saving" ? "Saving draft…" : draft.status === "saved" ? "Draft saved" : ""}
         </span>
         <span className="spacer" />
         <button disabled={act.busy} onClick={() => void act.run("abstain_initial")}>
-          I'm not sure yet
+          Pass for now
         </button>
         <button
           className="primary"
-          disabled={act.busy || !draft.text.trim()}
-          onClick={() => void act.run("submit_initial", draft.text)}
+          disabled={act.busy || (needsText && !draft.text.trim())}
+          onClick={() => void act.run("submit_initial", draft.text, disposition)}
         >
-          Submit my answer
+          {needsText ? "Submit my answer" : "Submit"}
         </button>
       </div>
       <ErrorNote error={act.error} />
@@ -191,7 +233,7 @@ function Dialogue({ ctx, paused }: { ctx: Ctx; paused: boolean }) {
                 value={message}
                 onChange={(e) => setMessage(e.target.value)}
                 maxLength={800}
-                placeholder={paused ? "Paused by the instructor" : "Your reply…"}
+                placeholder={paused ? "Paused by the facilitator" : "Your reply…"}
                 disabled={pending !== null || paused}
                 autoComplete="off"
               />
@@ -259,11 +301,14 @@ function Revise({ ctx }: { ctx: Ctx }) {
     return (
       <section className="panel">
         <h2>Thanks, that's recorded</h2>
+        {revised.disposition === "undecided" ? (
+          <p className="muted">You're still undecided. That's a fine place to be.</p>
+        ) : null}
         {revised.status === "submitted" ? (
           <p className="answer">{revised.unchanged ? "You kept your original answer." : revised.text}</p>
-        ) : (
+        ) : revised.disposition !== "undecided" ? (
           <p className="muted">You skipped the revision.</p>
-        )}
+        ) : null}
         <p className="muted">Look up: the discussion starts soon.</p>
       </section>
     );
@@ -294,6 +339,9 @@ function Revise({ ctx }: { ctx: Ctx }) {
         <button disabled={act.busy} onClick={() => void act.run("abstain_revised")}>
           Skip
         </button>
+        <button disabled={act.busy} onClick={() => void act.run("undecided_revised", draft.text)}>
+          Still undecided
+        </button>
         {hasInitial ? (
           <button disabled={act.busy} onClick={() => void act.run("unchanged_revised")}>
             Keep my original
@@ -320,7 +368,7 @@ function HelpButton({ s, token, refresh }: { s: ParticipantSnapshot; token: stri
       aria-pressed={on}
       onClick={() => void api.help(s.room.id, token, !on).then(refresh)}
     >
-      {on ? "Help requested ✓" : "Ask the instructor"}
+      {on ? "Help requested ✓" : "Ask the facilitator"}
     </button>
   );
 }
@@ -350,7 +398,7 @@ export function Student() {
     body = (
       <section className="panel center">
         <h2>You're in, {s.me.alias}.</h2>
-        <p className="muted">Waiting for the instructor to begin.</p>
+        <p className="muted">Waiting for the facilitator to begin.</p>
       </section>
     );
   } else if (phase === "ENDED") {
@@ -413,7 +461,7 @@ export function Student() {
         {inRound ? <Timer remaining={s.room.remaining_seconds} receivedAt={receivedAt} paused={s.room.paused} /> : null}
         <span className={`dot ${connected ? "on" : "off"}`} title={connected ? "Connected" : "Reconnecting"} />
       </header>
-      {s.room.paused ? <p className="banner">Paused by the instructor</p> : null}
+      {s.room.paused ? <p className="banner">Paused by the facilitator</p> : null}
       {body}
       <footer className="student-foot">
         <HelpButton s={s} token={token} refresh={refresh} />

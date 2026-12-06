@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link, useParams } from "react-router";
 import { api, ApiError } from "../api/client";
-import type { CommandType, InstructorSnapshot } from "../api/types";
+import type { CommandType, InstructorSnapshot, Progress } from "../api/types";
 import { ErrorNote, Meter, PhaseBadge, Timer } from "../components/common";
 import { SlideView } from "../slides/Slide";
 import { loadInstructor, projectionUrl, saveParticipant } from "../session/storage";
@@ -34,7 +34,7 @@ export function Presenter() {
       <main className="narrow">
         <h1>Not your room</h1>
         <p>
-          This browser doesn't hold the instructor key for this room. <Link to="/">Create a room</Link>
+          This browser doesn't hold the facilitator key for this room. <Link to="/">Create a room</Link>
         </p>
       </main>
     );
@@ -267,6 +267,7 @@ export function Presenter() {
               <Meter label="Answered" value={p.submitted + p.abstained} total={p.eligible} />
               {s.ai.enabled ? <Meter label="Done exploring" value={p.dialogue_done} total={p.eligible} /> : null}
               <Meter label="Revised" value={p.revised} total={p.eligible} />
+              <DispositionLine p={p} />
               <p className="muted small">
                 {p.joined} joined · {p.connected} connected
                 {p.ai_opt_out ? ` · ${p.ai_opt_out} without AI` : ""}
@@ -415,4 +416,25 @@ export function Presenter() {
       </div>
     </main>
   );
+}
+
+const DISPOSITION_SHORT: Record<string, string> = {
+  answered: "answered",
+  uncertain: "unsure",
+  insufficient_information: "need info",
+  question_unclear: "unclear question",
+  premise_challenged: "challenged the premise",
+  pass: "passed",
+  not_submitted: "didn't submit",
+  undecided: "still undecided",
+};
+
+/** CR-004: how people chose to respond. Counts only; a pass or "unsure" is not wrong. */
+function DispositionLine({ p }: { p: Progress }) {
+  const parts = Object.entries(p.dispositions ?? {})
+    .filter(([d, n]) => d !== "answered" && n)
+    .map(([d, n]) => `${n} ${DISPOSITION_SHORT[d] ?? d}`);
+  const undecided = p.revised_dispositions?.undecided;
+  if (undecided) parts.push(`${undecided} ${DISPOSITION_SHORT.undecided}`);
+  return parts.length ? <p className="muted small">{parts.join(" · ")}</p> : null;
 }

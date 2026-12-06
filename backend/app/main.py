@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
-from collections.abc import AsyncIterator
+import time
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
@@ -36,7 +39,20 @@ def make_provider(settings: Settings) -> Provider | None:
         tutor_model=settings.tutor_model,
         curator_model=settings.curator_model,
         max_output_tokens=settings.ai_max_output_tokens,
+        extra_body=settings.ai_extra_body,
+        io_log=_jsonl_writer(settings.ai_io_log) if settings.ai_io_log else None,
     )
+
+
+def _jsonl_writer(path: Path) -> Callable[[dict[str, Any]], None]:
+    log.warning("EI_AI_IO_LOG is set: model inputs/outputs (participant text) go to %s", path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    def write(entry: dict[str, Any]) -> None:
+        with path.open("a") as f:
+            f.write(json.dumps({"at": time.time(), **entry}) + "\n")
+
+    return write
 
 
 def load_lessons_dir(engine: Engine, directory: Path) -> None:

@@ -103,6 +103,9 @@ def _progress(s: Session, engine: Engine, room: Room) -> dict[str, Any]:
         "dialogue_done": 0,
         "revised": 0,
         "ai_opt_out": 0,
+        # CR-004: how people chose to respond (counts only; never who). Pass is not wrong.
+        "dispositions": {},
+        "revised_dispositions": {},
     }
     if room.round_id:
         rnd = s.get(Round, room.round_id)
@@ -114,6 +117,13 @@ def _progress(s: Session, engine: Engine, room: Room) -> dict[str, Any]:
         out["abstained"] = sum(r.initial_status == "abstained" for r in rs)
         out["dialogue_done"] = sum(r.dialogue_done for r in rs)
         out["revised"] = sum(r.revised_status != "draft" for r in rs)
+        for r in rs:
+            if r.initial_disposition:
+                d = out["dispositions"]
+                d[r.initial_disposition] = d.get(r.initial_disposition, 0) + 1
+            if r.revised_disposition:
+                d = out["revised_dispositions"]
+                d[r.revised_disposition] = d.get(r.revised_disposition, 0) + 1
         out["ai_opt_out"] = (
             s.scalar(
                 select(func.count())
@@ -268,12 +278,22 @@ def participant_view(s: Session, engine: Engine, room: Room, pid: str) -> dict[s
             "id": rnd.id,
             "eligible": eligible,
             "question": node.question,
-            "initial": {"text": r.initial_text, "status": r.initial_status} if r else None,
+            "initial": (
+                {
+                    "text": r.initial_text,
+                    "status": r.initial_status,
+                    "disposition": r.initial_disposition,
+                    "exposure": r.exposure,
+                }
+                if r
+                else None
+            ),
             "revised": (
                 {
                     "text": r.revised_text,
                     "status": r.revised_status,
                     "unchanged": r.revised_unchanged,
+                    "disposition": r.revised_disposition,
                 }
                 if r
                 else None

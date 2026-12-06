@@ -133,8 +133,19 @@ async def test_initial_answer_is_immutable_and_drafts_survive_timeout(classroom:
     await cl.tick_after(121)
     assert await cl.phase(room) == "DIALOGUE"
     sa, sb = await cl.snap(rmid, a["token"]), await cl.snap(rmid, b["token"])
-    assert sa["round"]["initial"] == {"text": "first", "status": "submitted"}
-    assert sb["round"]["initial"] == {"text": "half a thought", "status": "draft"}
+    assert sa["round"]["initial"] == {
+        "text": "first",
+        "status": "submitted",
+        "disposition": "answered",
+        "exposure": None,
+    }
+    # CR-004: an unsubmitted draft is recorded as not_submitted, never as an answer.
+    assert sb["round"]["initial"] == {
+        "text": "half a thought",
+        "status": "draft",
+        "disposition": "not_submitted",
+        "exposure": None,
+    }
 
 
 async def test_pause_freezes_deadline_and_extend(classroom: Classroom):

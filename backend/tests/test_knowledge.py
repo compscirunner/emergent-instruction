@@ -273,7 +273,8 @@ async def test_scan_runs_between_think_and_dialogue_and_reveal_opens_discussion(
     assert reveal["type"] == "knowledge_reveal" and reveal["total"] == 6
     assert all(b["count"] >= 3 for b in reveal["bands"])
     raw = json.dumps(proj)
-    for forbidden in ("S0", "S1", "participant", "presenter_notes", "Typical answer", "a1"):
+    # quoted: bare "a1" can occur inside random hex ids and made this flaky
+    for forbidden in ('"S0"', '"S1"', "participant", "presenter_notes", "Typical answer", '"a1"'):
         assert forbidden not in raw
 
 
@@ -304,6 +305,9 @@ async def test_denominators_exclude_missing_abstained_and_opted_out(classroom: C
         "assessed": 5,
         "failed": 0,
         "late": False,
+        "not_scored": 0,
+        "facilitator_excluded": 0,
+        "dispositions": {"answered": 6, "pass": 1, "not_submitted": 1},
     }
     sent = json.dumps([i.model_dump() for i in provider.assess_inputs])
     assert "secret opt-out text" not in sent and "half a draft" not in sent

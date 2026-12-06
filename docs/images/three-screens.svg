@@ -1,0 +1,121 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 556" width="1000" height="556" font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <title>The three browser views: presenter, participant and projection</title>
+  <rect width="1000" height="556" rx="18" fill="#ffffff"/>
+  <text x="24" y="44" font-size="24" font-weight="700" fill="#0f172a">Three screens, each filtered on the server</text>
+  <text x="24" y="70" font-size="14" fill="#475569">Every view is built server-side for its role. A browser only ever receives what that role may see.</text>
+
+  <!-- ============ Presenter: laptop ============ -->
+  <g transform="translate(24,96)">
+    <text x="0" y="0" font-size="16" font-weight="700" fill="#3730a3">Presenter</text>
+    <text x="84" y="0" font-size="13" fill="#64748b">facilitator's laptop</text>
+    <rect x="0" y="14" width="300" height="200" rx="10" fill="#1e293b"/>
+    <rect x="8" y="22" width="284" height="184" rx="4" fill="#f8fafc"/>
+    <!-- top bar -->
+    <rect x="16" y="30" width="58" height="16" rx="8" fill="#ccfbf1"/>
+    <text x="45" y="42" font-size="9.5" text-anchor="middle" fill="#0f766e">Dialogue</text>
+    <text x="276" y="42" font-size="11" font-weight="700" text-anchor="end" fill="#0f172a">3:12</text>
+    <!-- slide preview -->
+    <rect x="16" y="54" width="160" height="96" rx="4" fill="#ffffff" stroke="#cbd5e1"/>
+    <text x="24" y="72" font-size="10" font-weight="700" fill="#0f172a">Next slide (private)</text>
+    <rect x="24" y="80" width="68" height="40" rx="3" fill="#eef2ff"/>
+    <rect x="98" y="80" width="68" height="40" rx="3" fill="#eef2ff"/>
+    <text x="24" y="138" font-size="9" fill="#475569">Cue: ask what each assumes</text>
+    <!-- side cards -->
+    <rect x="184" y="54" width="100" height="44" rx="4" fill="#ffffff" stroke="#cbd5e1"/>
+    <text x="192" y="70" font-size="9.5" font-weight="700" fill="#0f172a">Room</text>
+    <rect x="192" y="76" width="84" height="6" rx="3" fill="#e2e8f0"/>
+    <rect x="192" y="76" width="62" height="6" rx="3" fill="#4f46e5"/>
+    <text x="192" y="93" font-size="8.5" fill="#475569">18 of 24 answered</text>
+    <rect x="184" y="104" width="100" height="46" rx="4" fill="#ffffff" stroke="#cbd5e1"/>
+    <text x="192" y="120" font-size="9.5" font-weight="700" fill="#0f172a">Knowledge scan</text>
+    <rect x="192" y="127" width="14" height="16" fill="#99f6e4"/>
+    <rect x="208" y="121" width="14" height="22" fill="#5eead4"/>
+    <rect x="224" y="131" width="14" height="12" fill="#2dd4bf"/>
+    <rect x="240" y="137" width="14" height="6" fill="#14b8a6"/>
+    <rect x="16" y="158" width="268" height="40" rx="4" fill="#fffbeb" stroke="#fcd34d"/>
+    <text x="24" y="174" font-size="9.5" font-weight="700" fill="#92400e">Help queue (1)</text>
+    <text x="24" y="189" font-size="9" fill="#78350f">Sam asked for a person · 40 s ago</text>
+    <rect x="-12" y="214" width="324" height="10" rx="5" fill="#334155"/>
+  </g>
+
+  <!-- ============ Participant: phone ============ -->
+  <g transform="translate(386,96)">
+    <text x="0" y="0" font-size="16" font-weight="700" fill="#b45309">Participant</text>
+    <text x="98" y="0" font-size="13" fill="#64748b">own phone or laptop</text>
+    <rect x="60" y="14" width="140" height="228" rx="18" fill="#1e293b"/>
+    <rect x="68" y="30" width="124" height="196" rx="6" fill="#f8fafc"/>
+    <text x="76" y="46" font-size="9" font-weight="700" fill="#0f172a">How could a robot know</text>
+    <text x="76" y="57" font-size="9" font-weight="700" fill="#0f172a">it made a mistake?</text>
+    <rect x="76" y="64" width="108" height="30" rx="4" fill="#f1f5f9"/>
+    <text x="80" y="76" font-size="8" fill="#64748b">Your first answer</text>
+    <text x="80" y="88" font-size="8" fill="#334155">Equal = straight</text>
+    <rect x="76" y="100" width="100" height="40" rx="8" fill="#ccfbf1"/>
+    <text x="82" y="113" font-size="8" fill="#134e4a">Is that always true?</text>
+    <text x="82" y="124" font-size="8" fill="#134e4a">What could make two</text>
+    <text x="82" y="135" font-size="8" fill="#134e4a">identical motors differ?</text>
+    <rect x="96" y="146" width="88" height="22" rx="8" fill="#fde68a"/>
+    <text x="102" y="160" font-size="8" fill="#78350f">Maybe the floor…</text>
+    <rect x="76" y="176" width="32" height="14" rx="7" fill="#ffffff" stroke="#cbd5e1"/>
+    <text x="92" y="186" font-size="7" text-anchor="middle" fill="#334155">Hint</text>
+    <rect x="112" y="176" width="34" height="14" rx="7" fill="#ffffff" stroke="#cbd5e1"/>
+    <text x="129" y="186" font-size="7" text-anchor="middle" fill="#334155">Basics</text>
+    <rect x="150" y="176" width="34" height="14" rx="7" fill="#ffffff" stroke="#cbd5e1"/>
+    <text x="167" y="186" font-size="7" text-anchor="middle" fill="#334155">Harder</text>
+    <rect x="76" y="198" width="108" height="20" rx="5" fill="#4f46e5"/>
+    <text x="130" y="211" font-size="8" text-anchor="middle" fill="#ffffff">I'm done exploring</text>
+  </g>
+
+  <!-- ============ Projection: screen ============ -->
+  <g transform="translate(676,96)">
+    <text x="0" y="0" font-size="16" font-weight="700" fill="#0f766e">Projection</text>
+    <text x="90" y="0" font-size="13" fill="#64748b">the shared screen</text>
+    <rect x="0" y="14" width="300" height="186" rx="8" fill="#1e293b"/>
+    <rect x="8" y="22" width="284" height="170" rx="3" fill="#ffffff"/>
+    <text x="22" y="48" font-size="13" font-weight="700" fill="#0f172a">Two different lines of reasoning</text>
+    <rect x="22" y="60" width="124" height="80" rx="5" fill="#eef2ff"/>
+    <text x="30" y="77" font-size="9" font-weight="700" fill="#3730a3">Response A</text>
+    <text x="30" y="93" font-size="9" fill="#1e1b4b">"Equal commands</text>
+    <text x="30" y="106" font-size="9" fill="#1e1b4b">always go straight."</text>
+    <rect x="154" y="60" width="124" height="80" rx="5" fill="#eef2ff"/>
+    <text x="162" y="77" font-size="9" font-weight="700" fill="#3730a3">Response B · revised</text>
+    <text x="162" y="93" font-size="9" fill="#1e1b4b">"Measure where it</text>
+    <text x="162" y="106" font-size="9" fill="#1e1b4b">went, compare, adjust."</text>
+    <text x="22" y="166" font-size="10" fill="#334155">What does each assume? Where would each break?</text>
+    <rect x="140" y="200" width="20" height="22" fill="#334155"/>
+    <rect x="100" y="222" width="100" height="8" rx="4" fill="#334155"/>
+  </g>
+
+  <!-- ============ sees / never ============ -->
+  <g font-size="13" fill="#334155">
+    <g transform="translate(24,352)">
+      <rect width="300" height="180" rx="12" fill="#eef2ff"/>
+      <text x="16" y="28" font-weight="700" fill="#3730a3">Sees</text>
+      <text x="16" y="50">Phase, timer, progress counts</text>
+      <text x="16" y="70">Private next-slide preview and cue</text>
+      <text x="16" y="90">Anonymous knowledge map, help queue</text>
+      <text x="16" y="118" font-weight="700" fill="#9f1239">Never</text>
+      <text x="16" y="140">Private tutor conversations</text>
+      <text x="16" y="158">Answers during THINK</text>
+    </g>
+    <g transform="translate(350,352)">
+      <rect width="300" height="180" rx="12" fill="#fffbeb"/>
+      <text x="16" y="28" font-weight="700" fill="#b45309">Sees</text>
+      <text x="16" y="50">The question and the timer</text>
+      <text x="16" y="70">Their own answers and tutor chat</text>
+      <text x="16" y="90">The public slide during discussion</text>
+      <text x="16" y="118" font-weight="700" fill="#9f1239">Never</text>
+      <text x="16" y="140">Anyone else's answers or chats</text>
+      <text x="16" y="158">Their help level or scan result</text>
+    </g>
+    <g transform="translate(676,352)">
+      <rect width="300" height="180" rx="12" fill="#f0fdfa"/>
+      <text x="16" y="28" font-weight="700" fill="#0f766e">Sees</text>
+      <text x="16" y="50">The public slide and phase prompt</text>
+      <text x="16" y="70">Anonymous excerpts, only if shared</text>
+      <text x="16" y="90">Aggregate counts (small groups merged)</text>
+      <text x="16" y="118" font-weight="700" fill="#9f1239">Never</text>
+      <text x="16" y="140">Names, presenter notes, chats</text>
+      <text x="16" y="158">Individual scores or rankings</text>
+    </g>
+  </g>
+</svg>

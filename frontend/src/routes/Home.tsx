@@ -57,7 +57,7 @@ export function Home() {
       </header>
       <div className="home-cards">
         <section className="card">
-          <h2>Join a class</h2>
+          <h2>Join a session</h2>
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -83,7 +83,7 @@ export function Home() {
         </section>
 
         <section className="card">
-          <h2>Teach</h2>
+          <h2>Facilitate</h2>
           <form onSubmit={create}>
             <label htmlFor="lesson">Lesson</label>
             <select id="lesson" value={lessonKey} onChange={(e) => setLessonKey(e.target.value)}>
@@ -95,7 +95,7 @@ export function Home() {
             </select>
             {info?.instructor_key_required ? (
               <>
-                <label htmlFor="ikey">Instructor key</label>
+                <label htmlFor="ikey">Facilitator key</label>
                 <input
                   id="ikey"
                   type="password"

@@ -1,4 +1,4 @@
-import type { CommandType, ServerInfo, Snapshot, LearnerMove } from "./types";
+import type { CommandType, Disposition, ServerInfo, Snapshot, LearnerMove } from "./types";
 
 export class ApiError extends Error {
   constructor(
@@ -66,6 +66,7 @@ export type ParticipantAction =
   | "draft_revised"
   | "submit_revised"
   | "unchanged_revised"
+  | "undecided_revised"
   | "abstain_revised";
 
 export const api = {
@@ -114,10 +115,17 @@ export const api = {
       token,
       body: { type, args, idempotency_key: newId(), expected_revision: expectedRevision ?? null },
     }),
-  act: (roomId: string, token: string, action: ParticipantAction, roundId: string, text = "") =>
+  act: (
+    roomId: string,
+    token: string,
+    action: ParticipantAction,
+    roundId: string,
+    text = "",
+    disposition?: Disposition,
+  ) =>
     request<void>("POST", `/api/rooms/${roomId}/me/act/${action}`, {
       token,
-      body: { round_id: roundId, text },
+      body: { round_id: roundId, text, ...(disposition ? { disposition } : {}) },
     }),
   dialogue: (
     roomId: string,

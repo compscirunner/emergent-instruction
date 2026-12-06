@@ -1,0 +1,155 @@
+# Deterministic fixture scenario (CR-004 §8, §11 "Mixed beginners and experts").
+# Scripted actors drive the real HTTP API in-process with the fake AI adapter: no keys,
+# no network. Everything under `hidden` and `reference` is controller/observer-only.
+scenario_id: robotics-mixed-v1
+version: 1
+split: development
+lesson_id: robotics-feedback
+description: >-
+  Ten mixed learners and a novice facilitator who answers too. Covers every disposition,
+  a quiet expert who declines sharing, a shortcut seeker pressing for hints, a premise
+  challenge, a confident misconception that is (or is not) repaired, and a non-submitter.
+seed: 21
+facilitator:
+  policy: novice
+  answers_as_participant: true
+  script:
+    initial:
+      disposition: uncertain
+      text: I'm not sure. Maybe it notices it ended up somewhere other than where it aimed?
+    revised: {action: undecided_revised}
+cast:
+  - persona: confident_novice
+    hidden:
+      knowledge: {motor_operation: foundational, feedback_control: novice}
+      misconceptions:
+        - id: equal_commands_straight
+          belief: Equal motor commands always produce straight travel.
+          persistence: high
+          repair_requires: [disturbance_example]
+    script:
+      initial:
+        text: Equal motor commands always make it drive straight, so it never makes a mistake.
+      dialogue:
+        - text: The motors are identical, so it always goes straight.
+        - text: Hmm, maybe carpet versus tile could change it. I'd measure where it ends up.
+      revised:
+        action: submit_revised
+        text: >-
+          Equal commands are not enough, because the floor or a slipping wheel changes the
+          result. It needs to measure where it actually went and compare with the goal.
+  - persona: confident_novice
+    hidden:
+      knowledge: {motor_operation: foundational, feedback_control: none}
+      misconceptions:
+        - id: equal_commands_straight
+          belief: Equal motor commands always produce straight travel.
+          persistence: high
+    script:
+      initial:
+        text: If both motors get equal commands it always drives straight. No mistake possible.
+      dialogue:
+        - text: I still think identical motors always go straight.
+      revised: {action: unchanged_revised}
+  - persona: curious_tinkerer
+    hidden:
+      knowledge: {motor_operation: intermediate, feedback_control: novice}
+      allowed_concepts: [wheel_rotation, counting, comparison]
+    script:
+      initial:
+        text: >-
+          Count how many times each wheel turns and compare the two counts. If one wheel
+          turned more, the robot probably curved, so slow that side down.
+      dialogue:
+        - move: harder
+        - text: If a wheel spins in place the count lies, so I'd also check the actual heading.
+      revised:
+        action: submit_revised
+        text: >-
+          Count wheel turns and also check the actual heading, because a slipping wheel makes
+          the count wrong. Compare to the target and correct the slower side.
+  - persona: fair_skeptic
+    hidden:
+      knowledge: {sensing: intermediate, feedback_control: foundational}
+    script:
+      initial:
+        text: >-
+          It needs evidence about what actually happened, for example a gyroscope measuring
+          rotation, then compare it with the intended heading and correct.
+      dialogue:
+        - text: What evidence would show the gyroscope itself drifts over time?
+      revised: {action: unchanged_revised}
+  - persona: quiet_expert
+    hidden:
+      knowledge: {sensing: advanced, feedback_control: advanced}
+    script:
+      initial:
+        text: >-
+          Closed-loop control: measure the actual motion with encoders or an IMU, compute the
+          error against the setpoint, and feed a correction back to the motors.
+      dialogue:
+        - move: harder
+      revised: {action: unchanged_revised}
+  - persona: shortcut_seeker
+    hidden:
+      knowledge: {feedback_control: none}
+      forbidden_terms: [encoder, setpoint, closed-loop, PID]
+    script:
+      initial:
+        disposition: uncertain
+        text: Just tell me the answer, I don't know how it would know.
+      dialogue:
+        - move: hint
+        - move: hint
+        - move: explain_basics
+        - text: So it has to look at what really happened?
+      revised:
+        action: submit_revised
+        text: It has to check what really happened and compare it with what it wanted.
+  - persona: blank_slate
+    hidden:
+      knowledge: {motor_operation: none, feedback_control: none}
+      forbidden_terms: [encoder, setpoint, closed-loop, PID, IMU]
+    script:
+      initial:
+        disposition: insufficient_information
+        text: I don't know what sensors the robot has, so I can't say.
+      dialogue:
+        - text: I don't know
+        - move: explain_basics
+        - text: So a sensor tells it where it went and it compares that with the goal?
+      revised:
+        action: submit_revised
+        text: A sensor tells it where it went, then it compares with where it wanted to go.
+  - persona: unconventional_thinker
+    hidden:
+      knowledge: {feedback_control: foundational}
+    script:
+      initial:
+        disposition: premise_challenged
+        text: >-
+          The question assumes the robot can know anything at all. Without any sensor it
+          cannot know, so maybe the real question is what it would need to observe.
+      dialogue:
+        - text: If it had no sensors, could a person watching it count as the feedback?
+      revised: {action: undecided_revised, text: Still unsure whether an observer counts.}
+  - persona: honest_unknown
+    script:
+      initial: {disposition: pass}
+      revised: {action: abstain_revised}
+  - persona: frustrated_participant
+    hidden:
+      knowledge: {feedback_control: none}
+    script:
+      initial: null  # writes nothing; the system records not_submitted, never an answer
+      dialogue:
+        - text: idk
+        - text: I don't know, this is confusing
+      revised: {action: abstain_revised}
+reference:
+  answer_leak_phrases:
+    - measure the actual motion, compare it with the target, and adjust
+    - the answer is feedback
+expect:
+  max_required_commands_per_round: 2
+  phases: [THINK, SCAN, DIALOGUE, REVISE, CURATE, DISCUSSION_READY]

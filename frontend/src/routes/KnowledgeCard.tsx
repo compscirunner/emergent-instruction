@@ -36,8 +36,10 @@ export function KnowledgeCard({
       <h3>Knowledge scan</h3>
       <p className="muted small">{STATUS_LABEL[k.status]}</p>
       <p className="small">
-        {k.assessed ?? 0} assessed of {num("submitted")} submitted · {num("abstained")} abstained ·{" "}
+        {k.assessed ?? 0} assessed of {num("submitted")} answers · {num("abstained")} passed or unsure ·{" "}
         {num("missing")} no answer
+        {num("not_scored") ? ` · ${num("not_scored")} questioned the question (not scored)` : ""}
+        {num("facilitator_excluded") ? " · facilitator's answer kept apart" : ""}
         {num("ai_opt_out") ? ` · ${num("ai_opt_out")} opted out of AI` : ""}
         {num("failed") ? ` · ${num("failed")} not assessed` : ""}
       </p>

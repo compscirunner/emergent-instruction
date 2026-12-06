@@ -38,6 +38,15 @@ from app.db.models import (
     UsageRecord,
 )
 from app.db.session import Database
+from app.domain.dispositions import (
+    DISPOSITIONS,
+    FACILITATOR_EXPOSURE,
+    NO_TEXT,
+    NOT_SUBMITTED,
+    REVISED_ACTIONS,
+    RUBRIC_SCORED,
+    TEXT_REQUIRED,
+)
 from app.domain.knowledge import BAND_LABELS, median_band, reveal_content
 from app.domain.lesson import ROUND_NODE_TYPES, Lesson, Node
 from app.domain.phases import TIMED_PHASES, Phase
@@ -577,6 +586,12 @@ class Engine:
         self._set_phase(s, room, Phase.THINK, eff)
 
     def _after_think(self, s: Session, room: Room, eff: Effects) -> None:
+        rnd = s.get(Round, room.round_id) if room.round_id else None
+        if rnd is not None:
+            # CR-004: system-generated, never an answer. The draft text stays a draft.
+            for r in self._responses(s, rnd).values():
+                if r.initial_status == "draft" and r.initial_disposition is None:
+                    r.initial_disposition = NOT_SUBMITTED
         lesson = self.lesson(room)
         scan = lesson.node(room.node_id).knowledge_scan
         if scan is not None and scan.enabled and lesson.policy.knowledge_scan_enabled:
@@ -623,15 +638,28 @@ class Engine:
             "abstained": 0,
             "missing": 0,
             "ai_opt_out": 0,
+            "not_scored": 0,
+            "facilitator_excluded": 0,
         }
+        dispositions: dict[str, int] = {}
         for pid in stable_order(ks_id, eligible):
             r, p = responses.get(pid), people.get(pid)
+            disp = (r.initial_disposition if r is not None else None) or "not_submitted"
+            dispositions[disp] = dispositions.get(disp, 0) + 1
             if r is None or p is None or r.initial_status != "submitted":
                 # abstained, draft-only or absent: never scored, reported separately
                 key = (
                     "abstained" if r is not None and r.initial_status == "abstained" else "missing"
                 )
                 counts[key] += 1
+                continue
+            if p.is_facilitator:
+                # Prepared exposure: distinguished from the unprepared baseline (AT4-03).
+                counts["facilitator_excluded"] += 1
+                continue
+            if disp not in RUBRIC_SCORED and disp != "not_submitted":
+                # Premise challenges, "question unclear" etc. are contributions, not levels.
+                counts["not_scored"] += 1
                 continue
             counts["submitted"] += 1
             entry = {
@@ -652,7 +680,7 @@ class Engine:
             rubric_json=scan.model_dump_json(),
             status="pending",
             answers_json=json.dumps(answers),
-            counts_json=json.dumps(counts),
+            counts_json=json.dumps({**counts, "dispositions": dispositions}),
             prompt_version=PROMPT_VERSION,
             created_at=self.clock(),
         )
@@ -835,6 +863,7 @@ class Engine:
                     revised=revised,
                     share=p.share_consent,
                     ai=p.ai_consent,
+                    disposition=r.initial_disposition or "answered",
                 )
             )
         rnd.snapshot_id = snapshot_id
@@ -1253,7 +1282,13 @@ class Engine:
         return text
 
     async def participant_action(
-        self, room_id: str, pid: str, round_id: str, action: str, text: str = ""
+        self,
+        room_id: str,
+        pid: str,
+        round_id: str,
+        action: str,
+        text: str = "",
+        disposition: str | None = None,
     ) -> None:
         eff = Effects()
         check = False
@@ -1274,25 +1309,36 @@ class Engine:
                     _, _, r = self._participant_round(s, room_id, pid, round_id, Phase.THINK)
                     if r.initial_status != "draft":
                         raise ApiError(409, "already_submitted", "Your first answer is locked in")
-                    if action == "submit_initial":
-                        clean = self._clean(text, limit)
-                        if not clean:
-                            raise ApiError(400, "empty_answer")
-                        r.initial_text = clean
-                        r.initial_status = "submitted"
-                    else:
-                        r.initial_status = "abstained"
+                    # CR-004 dispositions: abstain_initial is the legacy name for a pass.
+                    disp = "pass" if action == "abstain_initial" else (disposition or "answered")
+                    if disp not in DISPOSITIONS:
+                        raise ApiError(400, "unknown_disposition")
+                    clean = "" if disp in NO_TEXT else self._clean(text, limit)
+                    if disp in TEXT_REQUIRED and not clean:
+                        raise ApiError(400, "empty_answer")
+                    r.initial_text = clean
+                    # Text-bearing dispositions are submissions; a bare pass/unknown is not.
+                    r.initial_status = "submitted" if clean else "abstained"
+                    r.initial_disposition = disp
+                    p = s.get(Participant, pid)
+                    if p is not None and p.is_facilitator:
+                        r.exposure = FACILITATOR_EXPOSURE
                     r.initial_at = self.clock()
                     check = True
                 elif action == "done":
                     _, _, r = self._participant_round(s, room_id, pid, round_id, Phase.DIALOGUE)
                     r.dialogue_done = True
                     check = True
-                elif action in ("submit_revised", "unchanged_revised", "abstain_revised"):
+                elif action in REVISED_ACTIONS:
                     _, _, r = self._participant_round(s, room_id, pid, round_id, Phase.REVISE)
                     if r.revised_status != "draft":
                         raise ApiError(409, "already_submitted")
-                    if action == "submit_revised":
+                    r.revised_disposition = REVISED_ACTIONS[action]
+                    if action == "undecided_revised":
+                        # Undecided after discussion is a legitimate position (CR-004 §6.1).
+                        r.revised_text = self._clean(text, limit)
+                        r.revised_status = "submitted" if r.revised_text else "abstained"
+                    elif action == "submit_revised":
                         clean = self._clean(text, limit)
                         if not clean:
                             raise ApiError(400, "empty_answer")
@@ -1505,8 +1551,14 @@ class Engine:
                     context=node.context,
                     original_answer=resp.initial_text if resp.initial_status == "submitted" else "",
                     answer_status=resp.initial_status,  # type: ignore[arg-type]
+                    disposition=resp.initial_disposition,
                     dialogue=[
-                        TutorTurn(role=t.role, text=t.text)  # type: ignore[arg-type]
+                        TutorTurn(
+                            role=t.role,  # type: ignore[arg-type]
+                            text=t.text,
+                            mode=t.mode,
+                            readiness=t.readiness,
+                        )
                         for t in turns
                         if t.role in ("student", "tutor")
                     ],

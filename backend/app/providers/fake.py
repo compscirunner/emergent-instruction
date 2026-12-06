@@ -144,7 +144,14 @@ class FakeProvider:
         text = last_student.lower()
         last_turn = turn + 1 >= ctx.max_turns
 
-        if turn == 0 and ctx.answer_status != "submitted":
+        if turn == 0 and ctx.disposition == "premise_challenged":
+            out = TutorOutput(
+                message="You questioned the question itself. What would have to be true for it "
+                "to make sense, and how could we check whether that holds?",
+                mode="challenge",
+                readiness="developing",
+            )
+        elif turn == 0 and ctx.answer_status != "submitted":
             out = TutorOutput(
                 message="No need to be right yet. What's one rough guess, and what would you "
                 "watch for to check it?",
@@ -298,10 +305,33 @@ class FakeProvider:
                 }
             )
 
-        # 2. Expected misconception that real responses appear to share.
+        # 1c. CR-004: a substantive premise challenge is examined, never marked wrong.
+        challenge = next(
+            (r for r in rs if r.disposition == "premise_challenged" and len(words[r.id]) >= 4),
+            None,
+        )
+        if challenge is not None:
+            # Ranks right after the contrast: it may reshape the question itself.
+            slides.insert(
+                min(1, len(slides)),
+                {
+                    "type": "quote",
+                    "title": "Someone questioned the question",
+                    "response_ids": [challenge.id],
+                    "prompt": "What would have to be true for the original question to make "
+                    "sense? Does it?",
+                    "presenter_notes": "A premise challenge, not an error. Examine it before "
+                    "carrying on; it may reshape the question.",
+                    "move": "challenge_assumption",
+                },
+            )
+
+        # 2. Expected misconception that real responses appear to share. Only answers can
+        # hold one: uncertainty or a premise challenge is never counted as a misconception.
+        scored = [r for r in rs if r.disposition in ("answered", "uncertain")]
         for m in inp.expected_misconceptions if "misconception" in inp.allowed_slide_types else []:
             mw = content_words(m)
-            hits = [r.id for r in rs if len(mw & words[r.id]) >= 2]
+            hits = [r.id for r in scored if len(mw & words[r.id]) >= 2]
             if hits:
                 slides.append(
                     {

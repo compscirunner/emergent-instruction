@@ -41,3 +41,7 @@ data/
 
 # virtual classroom run outputs (CR-004): never committed by default
 sim-runs/
+
+# deploy/auto-update.sh state and local settings
+.auto-update-failed
+deploy/auto-update.conf

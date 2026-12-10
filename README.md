@@ -226,7 +226,7 @@ flowchart TB
         C[Curation and scan validation<br/>consent, quotes, allowlists]
         DB[(SQLite + Alembic)]
     end
-    subgraph Providers["AI adapter (swappable)"]
+    subgraph Providers["Model pool (one model or many)"]
         FK[Offline fake<br/>deterministic, no keys]
         OA[OpenAI-compatible<br/>OpenRouter, LiteLLM, vLLM,<br/>llama.cpp, Ollama]
     end
@@ -336,7 +336,8 @@ The design is specified in a base spec plus change requests (CRs), which are rea
 | Strategy registry, help ladder, Show Call, screens down, retrieval rounds | ✅ Built (CR-002 slice 1) |
 | Response types, facilitator exposure labels, facilitator/participant wording | ✅ Built (CR-004 M1) |
 | Virtual classroom: personas, scenarios, observer, reports, real-model runs | ✅ Built (CR-004 M1) |
-| Pool of mixed models with blind assignment, per-model comparison of human and AI answers | ⏳ Next (CR-002 slices 2–3) |
+| Pool of mixed models: blind balanced assignment, rotation, local-only choice, bounded failover | ✅ Built (CR-002 slice 2) |
+| Per-model comparison of human and AI answers (comparators, H/A/H+A corpus) | ⏳ Next (CR-002 slice 3) |
 | Courses, sessions, rotating facilitators, preparation briefs | ⏳ Planned (CR-004 M2) |
 | Subject-specific rubrics, dissent-aware synthesis, a ledger of claims and evidence | ⏳ Planned (CR-004 M3) |
 | AI-driven synthetic participants and prompt experiments | ⏳ Planned (CR-004 M4–M6) |
@@ -372,6 +373,23 @@ Then:
 3. Participants open `/join`, type the code, and choose their AI and sharing preferences.
 4. Click **Start lesson → Launch inquiry**, then leave the computer alone until the discussion is ready.
 
+### Reaching it from phones
+
+On the same network, participants open `http://<this computer's IP>:8000`. Public Wi-Fi often blocks devices from reaching each other; if phones can't load it, use a hotspot or a tunnel.
+
+To put it on a public HTTPS address with a Cloudflare Tunnel (no router ports opened), set one of these in `.env` and run `docker compose up -d` as usual:
+
+| `.env` | Address | Needs |
+|---|---|---|
+| `COMPOSE_PROFILES=quick-tunnel` | random `https://<words>.trycloudflare.com`, new on each restart; `deploy/tunnel-url.sh` prints it | nothing |
+| `COMPOSE_PROFILES=tunnel` and `CLOUDFLARE_TUNNEL_TOKEN=…` | your own hostname, e.g. `class.example.org` | a domain on Cloudflare: create a tunnel under Zero Trust → Networks → Tunnels, add a public hostname pointing to `http://app:8000`, copy its token |
+
+With either, also set `FORWARDED_ALLOW_IPS=*` so rate limits see each participant's own IP, and set `EI_INSTRUCTOR_KEY`, since anyone with the address can reach the app.
+
+### Deploying every push automatically
+
+On a server that runs the Docker setup from a `git clone` of this repo, `deploy/install-auto-update.sh` installs a systemd timer that checks GitHub every 2 minutes. When `main` has a new commit whose CI passed, it fast-forwards, rebuilds, swaps the app over, and rolls back if the new build isn't healthy within two minutes. The server pulls, so it works behind NAT and needs no GitHub credentials. `GET /api/health` reports the commit that's live (`"build"`), and `journalctl -u emergent-auto-update` shows what happened. Follow another branch with `BRANCH=...` in `deploy/auto-update.conf`.
+
 No group handy? Fill a room with simulated participants:
 
 ```bash
@@ -399,6 +417,10 @@ For **reasoning models** on llama.cpp or vLLM, turn hidden reasoning off. Otherw
 EI_AI_EXTRA_BODY='{"chat_template_kwargs": {"enable_thinking": false}}'
 EI_AI_TIMEOUT_SECONDS=60
 ```
+
+### Several models at once
+
+Point `EI_MODEL_POOL_FILE` at a YAML file listing providers and models (see [`deploy/model-pool.example.yaml`](deploy/model-pool.example.yaml)). Each round, participants are spread across the models at random but evenly (by weight), keep the same model for the whole round, and usually get a different one next round. Everyone sees a neutral "Classroom AI", and the join page lists every place their text might go. If the pool has both local and cloud models, people can tick **Local models only**. If a model fails, the learner is moved once to another permitted model and told. Model ids appear only in the facilitator's export and `GET /api/admin/model-pool`.
 
 `EI_AI_EXTRA_BODY` is merged into every request, but it can't override the model, the messages or the JSON format. For debugging, `EI_AI_IO_LOG=<path>` appends every model request and raw reply as JSONL. That file contains participant text and isn't covered by room deletion, so it's off by default.
 

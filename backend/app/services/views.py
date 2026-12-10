@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from app.db.models import (
     DialogueTurn,
     KnowledgeSnapshot,
+    ModelAssignment,
     OpenQuestion,
     Participant,
     Response,
@@ -217,6 +218,7 @@ def instructor_view(s: Session, engine: Engine, room: Room) -> dict[str, Any]:
         "ai": {
             "enabled": engine.ai_enabled,
             "provider": engine.provider.name if engine.provider else "none",
+            **_pool_summary(s, engine, room),
         },
         "slide": _presenter_slide(current, idx, len(deck)),
         "next_slide": nxt,
@@ -253,6 +255,25 @@ def instructor_view(s: Session, engine: Engine, room: Room) -> dict[str, Any]:
     }
 
 
+def _pool_summary(s: Session, engine: Engine, room: Room) -> dict[str, Any]:
+    """Counts only. Model ids stay out of the presenter view, so the person leading the
+    discussion is not nudged by which model helped whom (CR-002 §5.3)."""
+    if engine.pool is None:
+        return {}
+    out: dict[str, Any] = {
+        "single_model": engine.pool.single_model,
+        "models": len(engine.pool.model_ids),
+        "local_only_available": engine.pool.has_local(),
+    }
+    if room.round_id:
+        rows = s.scalars(
+            select(ModelAssignment).where(ModelAssignment.round_id == room.round_id)
+        ).all()
+        out["assigned"] = len(rows)
+        out["switched"] = sum(1 for a in rows if a.switched_from)
+    return out
+
+
 def participant_view(s: Session, engine: Engine, room: Room, pid: str) -> dict[str, Any]:
     p = s.get(Participant, pid)
     assert p is not None
@@ -274,6 +295,13 @@ def participant_view(s: Session, engine: Engine, room: Room, pid: str) -> dict[s
             )
         )
         used = sum(t.role == "tutor" for t in turns)
+        route = engine.ai_route(p)
+        tutor_ok = bool(route) and rnd.kind != "retrieval"
+        assigned = s.scalar(
+            select(ModelAssignment.model_id).where(
+                ModelAssignment.round_id == rnd.id, ModelAssignment.participant_id == pid
+            )
+        )
         rnd_view = {
             "id": rnd.id,
             "eligible": eligible,
@@ -302,9 +330,18 @@ def participant_view(s: Session, engine: Engine, room: Room, pid: str) -> dict[s
             "dialogue_done": bool(r and r.dialogue_done),
             "tutor_turns_left": max(0, lesson.policy.max_tutor_turns - used),
             "kind": rnd.kind,
-            "tutor_available": engine.ai_enabled and p.ai_consent and rnd.kind != "retrieval",
+            "tutor_available": tutor_ok,
+            # Neutral by default (blind mode): never a model id in a participant payload.
+            "assistant_name": (
+                engine.pool.public_name(assigned, rnd.id) if engine.pool and tutor_ok else None
+            ),
+            "ai_note": (
+                "No AI model here matches your privacy choice, so you'll work with prompts."
+                if p.ai_consent and engine.ai_enabled and not route and rnd.kind != "retrieval"
+                else None
+            ),
             "reflection_prompts": (
-                REFLECTION_PROMPTS if not p.ai_consent and rnd.kind != "retrieval" else []
+                REFLECTION_PROMPTS if not tutor_ok and rnd.kind != "retrieval" else []
             ),
         }
     return {
@@ -316,6 +353,7 @@ def participant_view(s: Session, engine: Engine, room: Room, pid: str) -> dict[s
             "ai_consent": p.ai_consent,
             "share_consent": p.share_consent,
             "aggregate_consent": p.aggregate_consent,
+            "ai_scope": p.ai_scope,
             "is_facilitator": p.is_facilitator,
             "help_requested": p.help_requested_at is not None,
         },

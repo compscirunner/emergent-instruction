@@ -1,0 +1,31 @@
+# Example model pool (CR-002 §5). Point EI_MODEL_POOL_FILE at a copy of this file.
+# This is protected server configuration: keep it out of lesson files. Keys are referenced
+# by environment-variable NAME only; never put a key in this file.
+model_pool:
+  providers:
+    - id: gateway
+      kind: openai
+      base_url: https://openrouter.ai/api/v1
+      api_key_env: OPENROUTER_API_KEY
+      destination: cloud
+      disclosure: "OpenRouter (cloud). Check the provider's own retention policy before class."
+    - id: lab
+      kind: openai
+      base_url: http://127.0.0.1:8081/v1     # e.g. llama.cpp / vLLM / Ollama on your LAN
+      destination: local
+      disclosure: "A model running on the facilitator's own machine; nothing leaves the building."
+      extra_body: {chat_template_kwargs: {enable_thinking: false}}
+  models:
+    - {id: economy_a, provider: gateway, model: "vendor/model-a", weight: 1, max_concurrency: 4}
+    - {id: economy_b, provider: gateway, model: "vendor/model-b", weight: 1, max_concurrency: 4}
+    - {id: local_qwen, provider: lab, model: "qwen", weight: 1, max_concurrency: 1}
+  roles:
+    curator: economy_a     # slide preparation (the synthesis role)
+    assessor: economy_a    # knowledge scan
+  assignment:
+    rotate_between_rounds: true
+    identity: blind        # blind | pseudonym | transparent
+    failover: pool         # pool: move a learner once to another permitted model; manual: no switch
+  budget:
+    synthesis_reserve_tokens: 20000   # tutoring can never use these
+  allowed_hosts: [openrouter.ai, 127.0.0.1]

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Header, Request, WebSocket, WebSocketDisconnect
@@ -15,6 +16,7 @@ from app.db.models import (
     DialogueTurn,
     KnowledgeSnapshot,
     LessonVersion,
+    ModelAssignment,
     Participant,
     Response,
     Room,
@@ -23,6 +25,7 @@ from app.db.models import (
 )
 from app.domain.dispositions import Disposition
 from app.domain.lesson import LessonError, load_lesson_yaml
+from app.domain.model_pool import AiScope
 from app.domain.strategies import LearnerMove
 from app.services.auth import Principal, RateLimiter, resolve
 from app.services.engine import ApiError, Engine
@@ -88,7 +91,13 @@ def _client_ip(request: Request) -> str:
 def health(engine: EngineDep) -> dict[str, Any]:
     with engine.db.session() as s:
         s.execute(select(1))
-    return {"status": "ok", "provider": engine.provider.name if engine.provider else "none"}
+    return {
+        "status": "ok",
+        "provider": engine.provider.name if engine.provider else "none",
+        # The commit this image was built from (Docker build arg GIT_SHA), so a deployment
+        # can be checked from outside; "dev" when run from a source checkout.
+        "build": os.environ.get("EI_BUILD_SHA", "dev"),
+    }
 
 
 @router.get("/info")
@@ -101,13 +110,29 @@ def info(engine: EngineDep) -> dict[str, Any]:
         if st.provider == "fake"
         else "AI features are turned off for this classroom."
     )
+    pool = engine.pool
+    if pool is not None and not pool.legacy:
+        notice = st.ai_data_notice or " ".join(d["disclosure"] for d in pool.destinations())
     return {
         "ai_enabled": engine.ai_enabled,
-        "provider": st.provider,
+        "provider": st.provider if pool is None or pool.legacy else "pool",
         "ai_data_notice": notice,
+        # CR-002 §5.3: every place participant text may go, disclosed before joining.
+        "ai_destinations": pool.destinations() if pool else [],
+        "single_model": pool.single_model if pool else True,
+        "local_only_available": bool(pool and pool.has_local() and pool.has_cloud()),
         "instructor_key_required": st.instructor_key is not None,
         "retention_days": st.retention_days,
     }
+
+
+@router.get("/admin/model-pool")
+def model_pool(engine: EngineDep, x_instructor_key: str | None = Header(None)) -> dict[str, Any]:
+    """Redacted pool configuration (no keys). Requires the instructor key when one is set."""
+    check_instructor_key(engine, x_instructor_key)
+    if engine.pool is None:
+        return {"enabled": False}
+    return {"enabled": True, **engine.pool.redacted()}
 
 
 @router.get("/lessons")
@@ -177,6 +202,7 @@ class JoinRoom(BaseModel):
     ai_consent: bool = True
     share_consent: bool = True
     aggregate_consent: bool = True
+    ai_scope: AiScope = "any"
 
 
 @router.post("/join", status_code=201)
@@ -189,7 +215,12 @@ async def join(body: JoinRoom, request: Request, engine: EngineDep) -> dict[str,
     if not alias:
         raise ApiError(400, "invalid_alias")
     return await engine.join(
-        body.code, alias, body.ai_consent, body.share_consent, body.aggregate_consent
+        body.code,
+        alias,
+        body.ai_consent,
+        body.share_consent,
+        body.aggregate_consent,
+        body.ai_scope,
     )
 
 
@@ -293,12 +324,19 @@ def export(room_id: str, p: PrincipalDep, engine: EngineDep) -> dict[str, Any]:
                         ],
                     }
             rs = s.scalars(select(Response).where(Response.round_id == rnd.id))
+            assignments = {
+                a.participant_id: a
+                for a in s.scalars(
+                    select(ModelAssignment).where(ModelAssignment.round_id == rnd.id)
+                )
+            }
             out_rounds.append(
                 {
                     "seq": rnd.seq,
                     "node_id": rnd.node_id,
                     "kind": rnd.kind,
                     "curation_source": rnd.curation_source,
+                    "pool_version": rnd.pool_version,
                     "knowledge": knowledge,
                     "responses": [
                         {
@@ -313,6 +351,9 @@ def export(room_id: str, p: PrincipalDep, engine: EngineDep) -> dict[str, Any]:
                             "dialogue_turns": s.query(DialogueTurn)
                             .filter_by(round_id=rnd.id, participant_id=r.participant_id)
                             .count(),
+                            # Private provenance (facilitator export only); null = no AI or
+                            # pre-pool data, never a guessed model.
+                            "model": _assignment_export(assignments.get(r.participant_id)),
                         }
                         for r in rs
                     ],
@@ -331,6 +372,17 @@ def export(room_id: str, p: PrincipalDep, engine: EngineDep) -> dict[str, Any]:
                 for sl in slides
             ],
         }
+
+
+def _assignment_export(a: ModelAssignment | None) -> dict[str, Any] | None:
+    if a is None:
+        return None
+    return {
+        "model_id": a.model_id,
+        "policy": a.policy,
+        "switched_from": a.switched_from,
+        "switch_reason": a.switch_reason,
+    }
 
 
 @router.delete("/rooms/{room_id}", status_code=204)
@@ -408,6 +460,7 @@ class ConsentIn(BaseModel):
     ai_consent: bool
     share_consent: bool
     aggregate_consent: bool = True
+    ai_scope: AiScope | None = None
 
 
 @router.post("/rooms/{room_id}/me/consent", status_code=204)
@@ -415,7 +468,12 @@ async def consent(room_id: str, body: ConsentIn, p: PrincipalDep, engine: Engine
     require(p, "participant")
     assert p.participant_id is not None
     await engine.set_consent(
-        room_id, p.participant_id, body.ai_consent, body.share_consent, body.aggregate_consent
+        room_id,
+        p.participant_id,
+        body.ai_consent,
+        body.share_consent,
+        body.aggregate_consent,
+        body.ai_scope,
     )
 
 

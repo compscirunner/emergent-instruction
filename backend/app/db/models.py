@@ -73,6 +73,8 @@ class Participant(Base):
     is_facilitator: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=expression.false()
     )
+    # CR-002 §5.3: which AI destinations this person permits: any | local (no cloud).
+    ai_scope: Mapped[str] = mapped_column(String(8), default="any", server_default="any")
     joined_at: Mapped[float] = mapped_column(Float)
     withdrawn: Mapped[bool] = mapped_column(Boolean, default=False)
     help_requested_at: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -92,6 +94,8 @@ class Round(Base):
     knowledge_snapshot_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     # CR-002: inquiry | retrieval (unassisted; recorded separately from revisions)
     kind: Mapped[str] = mapped_column(String(12), default="inquiry", server_default="inquiry")
+    # CR-002: the model pool configuration this round was assigned under (hash, no secrets).
+    pool_version: Mapped[str | None] = mapped_column(String(16), nullable=True)
     __table_args__ = (UniqueConstraint("room_id", "seq"),)
 
 
@@ -137,6 +141,8 @@ class DialogueTurn(Base):
     created_at: Mapped[float] = mapped_column(Float)
     # CR-002 strategy metadata (no private text): learner move, ladder level, strategy id
     move: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # CR-002: pool entry that actually produced this turn. NULL = unknown (pre-pool data).
+    pool_model: Mapped[str | None] = mapped_column(String(40), nullable=True)
     scaffold_level: Mapped[int | None] = mapped_column(Integer, nullable=True)
     strategy_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
     __table_args__ = (UniqueConstraint("round_id", "participant_id", "request_id", "role"),)
@@ -205,6 +211,31 @@ class UsageRecord(Base):
     status: Mapped[str] = mapped_column(String(20))  # ok | error | timeout | invalid
     latency_ms: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[float] = mapped_column(Float)
+    pool_model: Mapped[str | None] = mapped_column(String(40), nullable=True)
+
+
+class ModelAssignment(Base):
+    """CR-002 §5.2: which pool model serves a participant for one inquiry round.
+
+    Private provenance: never sent in participant or projection payloads. A failover keeps
+    the original in switched_from so the pairing can be excluded from clean comparisons.
+    """
+
+    __tablename__ = "model_assignments"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    round_id: Mapped[str] = mapped_column(ForeignKey("rounds.id", ondelete="CASCADE"), index=True)
+    participant_id: Mapped[str] = mapped_column(
+        ForeignKey("participants.id", ondelete="CASCADE"), index=True
+    )
+    model_id: Mapped[str] = mapped_column(String(40))
+    pool_version: Mapped[str] = mapped_column(String(16))
+    policy: Mapped[str] = mapped_column(String(24))  # balanced_random | late | single
+    seed: Mapped[str] = mapped_column(String(64))
+    assigned_at: Mapped[float] = mapped_column(Float)
+    switched_from: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    switch_reason: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    switched_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    __table_args__ = (UniqueConstraint("round_id", "participant_id"),)
 
 
 # ---------------- CR-001 knowledge scan ----------------

@@ -18,30 +18,25 @@ from app.api.routes import import_lesson_text, router, ws_router
 from app.config import Settings
 from app.db.session import Database
 from app.providers.base import Provider
-from app.providers.fake import FakeProvider
-from app.providers.openai_compat import OpenAICompatProvider
 from app.services.auth import RateLimiter
 from app.services.engine import ApiError, Engine
 from app.services.hub import Hub
+from app.services.pool import ModelPool
 
 log = logging.getLogger("emergent")
 
 
-def make_provider(settings: Settings) -> Provider | None:
-    if settings.provider == "none":
-        return None
-    if settings.provider == "fake":
-        return FakeProvider(latency=settings.fake_latency_seconds)
-    key = settings.ai_api_key.get_secret_value() if settings.ai_api_key else None
-    return OpenAICompatProvider(
-        base_url=settings.ai_base_url,
-        api_key=key,
-        tutor_model=settings.tutor_model,
-        curator_model=settings.curator_model,
-        max_output_tokens=settings.ai_max_output_tokens,
-        extra_body=settings.ai_extra_body,
-        io_log=_jsonl_writer(settings.ai_io_log) if settings.ai_io_log else None,
-    )
+def make_pool(settings: Settings) -> ModelPool | None:
+    io_log = _jsonl_writer(settings.ai_io_log) if settings.ai_io_log else None
+    pool = ModelPool.load(settings, io_log=io_log)
+    if pool is not None and not pool.legacy:
+        log.info(
+            "model pool %s: %d model(s), identity=%s",
+            pool.version,
+            len(pool.model_ids),
+            pool.cfg.assignment.identity,
+        )
+    return pool
 
 
 def _jsonl_writer(path: Path) -> Callable[[dict[str, Any]], None]:
@@ -80,13 +75,21 @@ async def _scheduler(engine: Engine) -> None:
 
 
 def create_app(
-    settings: Settings | None = None, provider: Provider | None | str = "default"
+    settings: Settings | None = None,
+    provider: Provider | ModelPool | None | str = "default",
 ) -> FastAPI:
     settings = settings or Settings()
     db = Database(settings.database_url)
     hub = Hub()
-    prov = make_provider(settings) if provider == "default" else provider
-    engine = Engine(settings, db, hub, prov)  # type: ignore[arg-type]
+    if provider == "default":
+        pool = make_pool(settings)
+    elif provider is None:
+        pool = None
+    elif isinstance(provider, ModelPool):
+        pool = provider
+    else:  # a single provider object (tests, simulation): a one-model pool around it
+        pool = ModelPool.wrap(provider, settings)  # type: ignore[arg-type]
+    engine = Engine(settings, db, hub, pool)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -106,8 +109,8 @@ def create_app(
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
             await engine.wait_idle()
-            if engine.provider:
-                await engine.provider.aclose()
+            if engine.pool:
+                await engine.pool.aclose()
 
     app = FastAPI(title="Emergent Instruction", version="0.1.0", lifespan=lifespan)
     app.state.engine = engine

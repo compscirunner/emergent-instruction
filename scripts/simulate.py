@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import random
 import statistics
 import time
@@ -119,7 +120,13 @@ class Student:
 
 async def drive(c: httpx.AsyncClient, students: int, seed: int) -> None:
     lessons = (await c.get("/api/lessons")).json()
-    room = (await c.post("/api/rooms", json={"lesson_key": lessons[0]["key"]})).json()
+    # A server with EI_INSTRUCTOR_KEY set needs it to create rooms; read it from the
+    # environment, not the command line, so it stays out of shell history and `ps`.
+    body = {"lesson_key": lessons[0]["key"], "instructor_key": os.environ.get("EI_INSTRUCTOR_KEY")}
+    resp = await c.post("/api/rooms", json=body)
+    if resp.status_code >= 400:
+        raise SystemExit(f"Could not create a room: HTTP {resp.status_code} {resp.text[:200]}")
+    room = resp.json()
     h = {"Authorization": f"Bearer {room['instructor_token']}"}
     print(f"room {room['code']}  presenter token issued; projection key issued")
 

@@ -19,6 +19,9 @@ COPY --from=web /web/dist /app/frontend/dist
 RUN useradd --system --uid 10001 app && mkdir -p /app/data && chown app /app/data
 USER app
 ENV EI_DATABASE_URL=sqlite:////app/data/emergent.db
+# Reported by /api/health; set by deploy/auto-update.sh (compose passes GIT_SHA through).
+ARG GIT_SHA=dev
+ENV EI_BUILD_SHA=$GIT_SHA
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=3s CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"
 CMD ["/app/backend/.venv/bin/uvicorn", "app.main:factory", "--factory", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]

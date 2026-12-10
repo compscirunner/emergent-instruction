@@ -42,6 +42,9 @@ class Settings(BaseSettings):
     # Development only: append every model request and RAW reply (incl. rejected ones) as
     # JSONL. Contains participant text and is NOT removed by room deletion or retention.
     ai_io_log: Path | None = None
+    # CR-002 model pool: YAML file of providers and models (protected server config; keys
+    # by env var NAME only). Unset = the single provider above, as a one-model pool.
+    model_pool_file: Path | None = None
     room_token_budget: int = 250_000
     # Human-readable statement shown to students before they join.
     ai_data_notice: str = ""

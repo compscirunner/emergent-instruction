@@ -172,8 +172,14 @@ export interface ParticipantRound {
   dialogue_done: boolean;
   tutor_turns_left: number;
   tutor_available: boolean;
+  /** Neutral name ("Classroom AI") unless the facilitator chose pseudonyms. Never a model id. */
+  assistant_name: string | null;
+  /** Why there is no tutor despite AI consent, e.g. no model matches a local-only choice. */
+  ai_note: string | null;
   reflection_prompts: string[];
 }
+
+export type AiScope = "any" | "local";
 
 export interface ParticipantSnapshot {
   role: "participant";
@@ -184,6 +190,7 @@ export interface ParticipantSnapshot {
     ai_consent: boolean;
     share_consent: boolean;
     aggregate_consent: boolean;
+    ai_scope: AiScope;
     is_facilitator: boolean;
     help_requested: boolean;
   };
@@ -202,8 +209,13 @@ export type Snapshot = InstructorSnapshot | ParticipantSnapshot | ProjectionSnap
 
 export interface ServerInfo {
   ai_enabled: boolean;
-  provider: "fake" | "openai" | "none";
+  provider: "fake" | "openai" | "none" | "pool";
   ai_data_notice: string;
+  /** Every place participant text may be processed, disclosed before joining (CR-002 §5.3). */
+  ai_destinations: { destination: "local" | "cloud"; disclosure: string }[];
+  single_model: boolean;
+  /** The pool has both local and cloud models, so a local-only choice is meaningful. */
+  local_only_available: boolean;
   instructor_key_required: boolean;
   retention_days: number;
 }

@@ -29,6 +29,7 @@ from app.db.models import (
     Event,
     KnowledgeSnapshot,
     LessonVersion,
+    ModelAssignment,
     OpenQuestion,
     Participant,
     Response,
@@ -49,6 +50,7 @@ from app.domain.dispositions import (
 )
 from app.domain.knowledge import BAND_LABELS, median_band, reveal_content
 from app.domain.lesson import ROUND_NODE_TYPES, Lesson, Node
+from app.domain.model_pool import balanced_assign, permitted_models
 from app.domain.phases import TIMED_PHASES, Phase
 from app.domain.slides import validate_slide
 from app.domain.strategies import LADDER, next_scaffold
@@ -57,6 +59,7 @@ from app.providers.base import (
     ProviderError,
     TutorContext,
     TutorFocus,
+    TutorOutput,
     TutorTurn,
     Usage,
 )
@@ -85,9 +88,14 @@ from app.services.knowledge import (
 )
 from app.services.knowledge import build_input as build_assess_input
 from app.services.knowledge import validate as validate_assessment
+from app.services.pool import ModelPool
 
 log = logging.getLogger(__name__)
 
+ASSISTANT_CHANGED = (
+    "Your AI assistant had a problem, so you've been moved to a different one. Your answer "
+    "and this conversation are kept."
+)
 TUTOR_UNAVAILABLE = (
     "The AI tutor isn't available right now. Keep developing your own reasoning: what would "
     "you test, and what result would change your mind?"
@@ -132,13 +140,13 @@ class Engine:
         settings: Settings,
         db: Database,
         hub: Hub,
-        provider: Provider | None,
+        pool: ModelPool | None,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.settings = settings
         self.db = db
         self.hub = hub
-        self.provider = provider
+        self.pool = pool
         self.clock = clock
         self._locks: dict[str, asyncio.Lock] = {}
         self._lessons: dict[str, Lesson] = {}
@@ -167,7 +175,21 @@ class Engine:
 
     @property
     def ai_enabled(self) -> bool:
-        return self.provider is not None
+        return self.pool is not None
+
+    @property
+    def provider(self) -> Provider | None:
+        """The curator's provider (slide preparation); None when AI is off."""
+        return self._role_provider("curator")
+
+    def _role_provider(self, role: str) -> Provider | None:
+        return self.pool.get(self.pool.role(role)) if self.pool else None
+
+    def ai_route(self, p: Participant) -> list[str]:
+        """Pool models this participant's privacy choice permits (empty = no AI for them)."""
+        if self.pool is None or not p.ai_consent:
+            return []
+        return permitted_models(self.pool.cfg, p.ai_scope)
 
     def load_active(self) -> None:
         with self.db.session() as s:
@@ -297,6 +319,7 @@ class Engine:
         ai_consent: bool,
         share_consent: bool,
         aggregate_consent: bool = True,
+        ai_scope: str = "any",
     ) -> dict[str, str]:
         code = code.strip().upper()
         with self.db.session() as s:
@@ -322,6 +345,7 @@ class Engine:
                     ai_consent=ai_consent,
                     share_consent=share_consent,
                     aggregate_consent=aggregate_consent,
+                    ai_scope=ai_scope,
                     joined_at=self.clock(),
                 )
                 s.add(p)
@@ -569,6 +593,8 @@ class Engine:
         s.flush()
         for pid in eligible:
             s.add(Response(id=new_id(), round_id=rnd.id, participant_id=pid))
+        if self.pool is not None and rnd.kind == "inquiry":
+            self._assign_models(s, room, rnd, eligible)
         room.round_id = rnd.id
         room.degraded = None
         room.quiet = False  # a new inquiry is the authorized resume of private work
@@ -584,6 +610,158 @@ class Engine:
         if question is not None:
             self._show(room, question)
         self._set_phase(s, room, Phase.THINK, eff)
+
+    # ------------------------------------------------------------------ model pool
+    def _assign_models(self, s: Session, room: Room, rnd: Round, eligible: list[str]) -> None:
+        """CR-002 §5.2: freeze the pool and assign consenting participants at round start."""
+        assert self.pool is not None
+        cfg = self.pool.cfg
+        rnd.pool_version = self.pool.version
+        people = s.scalars(select(Participant).where(Participant.id.in_(eligible))).all()
+        permitted = {p.id: self.ai_route(p) for p in people}
+        prev_round = s.scalar(
+            select(Round.id)
+            .where(Round.room_id == room.id, Round.seq < rnd.seq, Round.pool_version.is_not(None))
+            .order_by(Round.seq.desc())
+            .limit(1)
+        )
+        previous: dict[str, str] = {}
+        if prev_round is not None:
+            for a in s.scalars(
+                select(ModelAssignment).where(ModelAssignment.round_id == prev_round)
+            ):
+                previous[a.participant_id] = a.model_id
+        result = balanced_assign(
+            cfg.models,
+            permitted,
+            permitted,
+            seed=rnd.id,
+            previous=previous,
+            rotate=cfg.assignment.rotate_between_rounds,
+        )
+        policy = "single" if self.pool.single_model else "balanced_random"
+        for pid, mid in result.items():
+            s.add(
+                ModelAssignment(
+                    round_id=rnd.id,
+                    participant_id=pid,
+                    model_id=mid,
+                    pool_version=self.pool.version,
+                    policy=policy,
+                    seed=rnd.id,
+                    assigned_at=self.clock(),
+                )
+            )
+
+    def _model_exhausted(self, s: Session, room_id: str, mid: str) -> bool:
+        assert self.pool is not None
+        cap = self.pool.entry(mid).max_tokens_per_room
+        if cap is None:
+            return False
+        used = s.scalar(
+            select(
+                func.coalesce(
+                    func.sum(UsageRecord.prompt_tokens + UsageRecord.completion_tokens), 0
+                )
+            ).where(UsageRecord.room_id == room_id, UsageRecord.pool_model == mid)
+        )
+        return int(used or 0) >= cap
+
+    def _least_loaded(self, s: Session, rnd: Round, options: list[str]) -> str | None:
+        pool = self.pool
+        assert pool is not None
+        options = [m for m in options if not self._model_exhausted(s, rnd.room_id, m)]
+        if not options:
+            return None
+        load = dict.fromkeys(pool.model_ids, 0)
+        for m in s.scalars(
+            select(ModelAssignment.model_id).where(ModelAssignment.round_id == rnd.id)
+        ):
+            load[m] = load.get(m, 0) + 1
+        return min(options, key=lambda m: (load[m] / pool.entry(m).weight, m))
+
+    def _tutor_model(self, s: Session, rnd: Round, p: Participant) -> str:
+        """The participant's model for this round; assigns on first use if they had none."""
+        assert self.pool is not None
+        a = s.scalar(
+            select(ModelAssignment).where(
+                ModelAssignment.round_id == rnd.id, ModelAssignment.participant_id == p.id
+            )
+        )
+        if a is None:
+            route = self.ai_route(p)
+            if not route:
+                raise ApiError(
+                    409, "ai_unavailable", "No AI model here matches your privacy choice"
+                )
+            pick = self._least_loaded(s, rnd, route)
+            if pick is None:
+                raise ApiError(409, "budget_exhausted", "The class AI budget is used up")
+            a = ModelAssignment(
+                round_id=rnd.id,
+                participant_id=p.id,
+                model_id=pick,
+                pool_version=self.pool.version,
+                policy="late",
+                seed=rnd.id,
+                assigned_at=self.clock(),
+            )
+            s.add(a)
+            s.flush()
+        if (
+            self._model_exhausted(s, rnd.room_id, a.model_id)
+            and self._switch_model(s, rnd, p, a, "model_budget") is None
+        ):
+            raise ApiError(409, "budget_exhausted", "The class AI budget is used up")
+        return a.model_id
+
+    def _switch_model(
+        self, s: Session, rnd: Round, p: Participant, a: ModelAssignment, reason: str
+    ) -> str | None:
+        """Bounded failover (CR-002 §5.2): at most once per round, only to a permitted model.
+
+        Records the switch and tells the learner; switched_from marks the pairing so it is
+        excluded from clean per-model comparisons.
+        """
+        assert self.pool is not None
+        if self.pool.cfg.assignment.failover != "pool" or a.switched_from is not None:
+            return None
+        alt = self._least_loaded(s, rnd, [m for m in self.ai_route(p) if m != a.model_id])
+        if alt is None:
+            return None
+        a.switched_from, a.model_id = a.model_id, alt
+        a.switch_reason, a.switched_at = reason[:24], self.clock()
+        s.add(
+            DialogueTurn(
+                round_id=rnd.id,
+                participant_id=p.id,
+                role="system",
+                text=ASSISTANT_CHANGED,
+                request_id=f"switch-{new_id()}",
+                created_at=self.clock(),
+            )
+        )
+        return alt
+
+    async def _call_tutor(
+        self, mid: str, ctx: TutorContext
+    ) -> tuple[TutorOutput | None, Usage, str, int]:
+        assert self.pool is not None
+        provider = self.pool.get(mid)
+        begun = time.monotonic()
+        result: TutorOutput | None = None
+        usage = Usage(provider=provider.name, model="")
+        status = "ok"
+        try:
+            timeout = min(self.settings.ai_timeout_seconds, max(3.0, ctx.remaining_seconds + 5.0))
+            async with self.pool.sem(mid), self.ai_sem:
+                result, usage = await asyncio.wait_for(
+                    provider.tutor(ctx, timeout=timeout), timeout=timeout + 0.5
+                )
+        except (ProviderError, ValidationError, TimeoutError) as exc:
+            status = getattr(exc, "status", "timeout")
+            log.warning("tutor failed on model=%s: %s", mid, _describe(exc))
+        return result, usage, status, int((time.monotonic() - begun) * 1000)
 
     def _after_think(self, s: Session, room: Room, eff: Effects) -> None:
         rnd = s.get(Round, room.round_id) if room.round_id else None
@@ -703,15 +881,16 @@ class Engine:
     async def _assess_batch(
         self, ks_id: str, question: str, scan: Any, batch: list[dict[str, str]], timeout: float
     ) -> tuple[dict[str, ValidatedAnswer], Usage, str, int]:
-        assert self.provider is not None
+        provider = self._role_provider("assessor")
+        assert provider is not None
         started = time.monotonic()
-        usage = Usage(provider=self.provider.name, model="")
+        usage = Usage(provider=provider.name, model="")
         texts = {a["answer_id"]: a["text"] for a in batch}
         inp = build_assess_input(ks_id, question, scan, list(texts.items()))
         try:
             async with self.ai_sem:
                 out, usage = await asyncio.wait_for(
-                    self.provider.assess(inp, timeout=timeout), timeout=timeout + 0.5
+                    provider.assess(inp, timeout=timeout), timeout=timeout + 0.5
                 )
             validated = validate_assessment(out, ks_id, scan, texts)
             status = "ok"
@@ -771,7 +950,9 @@ class Engine:
                     log.info("discarding assessments for skipped scan %s", ks_id)
                     return
                 late = ks.status == "timeout"
-                provenance = f"{self.provider.name}:{usages[0][0].model}" if usages else ""
+                assessor = self._role_provider("assessor")
+                assert assessor is not None
+                provenance = f"{assessor.name}:{usages[0][0].model}" if usages else ""
                 persist(s, ks, validated, failures, provenance[:120])
                 ks.status = (
                     "complete"
@@ -877,7 +1058,8 @@ class Engine:
             eff.start_curation = snapshot_id
 
     async def _run_curation(self, room_id: str, snapshot_id: str) -> None:
-        assert self.provider is not None
+        provider = self._role_provider("curator")
+        assert provider is not None
         with self.db.session() as s:
             room = self._room(s, room_id)
             rnd = s.get(Round, room.round_id) if room.round_id else None
@@ -893,14 +1075,14 @@ class Engine:
         nxt: str | None = None
         cue: str | None = None
         questions: list[str] = []
-        usage = Usage(provider=self.provider.name, model="")
+        usage = Usage(provider=provider.name, model="")
         status = "ok"
         try:
             async with self.ai_sem:
                 out, usage = await asyncio.wait_for(
-                    self.provider.curate(inp, timeout=remaining), timeout=remaining + 0.5
+                    provider.curate(inp, timeout=remaining), timeout=remaining + 0.5
                 )
-            drafts, nxt = slides_from_output(out, snap, lesson, node, self.provider.name)
+            drafts, nxt = slides_from_output(out, snap, lesson, node, provider.name)
             cue, questions = out.presenter_cue or None, out.open_questions
         except asyncio.CancelledError:
             raise
@@ -940,15 +1122,24 @@ class Engine:
                             )
                         )
                     self._install_candidates(
-                        s, room, rnd, drafts, nxt, f"curator:{self.provider.name}", eff, cue
+                        s, room, rnd, drafts, nxt, f"curator:{provider.name}", eff, cue
                     )
                     self._set_phase(s, room, Phase.DISCUSSION_READY, eff)
         self._curations.pop(room_id, None)
         await self._apply(room_id, eff)
 
     def _record_usage(
-        self, s: Session, room: Room, role: str, usage: Usage, status: str, latency_ms: int
+        self,
+        s: Session,
+        room: Room,
+        role: str,
+        usage: Usage,
+        status: str,
+        latency_ms: int,
+        pool_model: str | None = None,
     ) -> None:
+        if pool_model is None and self.pool is not None and role in ("assessor", "curator"):
+            pool_model = self.pool.role(role)
         s.add(
             UsageRecord(
                 room_id=room.id,
@@ -960,6 +1151,7 @@ class Engine:
                 status=status,
                 latency_ms=latency_ms,
                 created_at=self.clock(),
+                pool_model=pool_model,
             )
         )
         room.tokens_used += usage.prompt_tokens + usage.completion_tokens
@@ -1371,13 +1563,31 @@ class Engine:
         await self.hub.publish(room_id, {"type": "help_requested"}, roles=INSTRUCTOR)
 
     async def set_consent(
-        self, room_id: str, pid: str, ai: bool, share: bool, aggregate: bool = True
+        self,
+        room_id: str,
+        pid: str,
+        ai: bool,
+        share: bool,
+        aggregate: bool = True,
+        ai_scope: str | None = None,
     ) -> None:
         async with self.lock(room_id):
             with self.db.session() as s:
                 p = s.get(Participant, pid)
                 assert p is not None
                 p.ai_consent, p.share_consent, p.aggregate_consent = ai, share, aggregate
+                if ai_scope is not None and ai_scope != p.ai_scope:
+                    p.ai_scope = ai_scope
+                    # Narrowing the route drops an assignment it no longer permits; the next
+                    # tutor request reassigns within the new scope (no silent cloud send).
+                    rid = s.scalar(select(Room.round_id).where(Room.id == room_id))
+                    a = s.scalar(
+                        select(ModelAssignment).where(
+                            ModelAssignment.round_id == rid, ModelAssignment.participant_id == pid
+                        )
+                    )
+                    if a is not None and a.model_id not in self.ai_route(p):
+                        s.delete(a)
                 # Withdrawal applies to anything not yet shown: rebuild an unpublished reveal.
                 room = s.get(Room, room_id)
                 rnd = s.get(Round, room.round_id) if room and room.round_id else None
@@ -1452,7 +1662,6 @@ class Engine:
         message: str,
         move: str | None = None,
     ) -> dict[str, Any]:
-        provider = self.provider
         pending_key = f"{round_id}:{pid}"
         async with self.lock(room_id):
             with self.db.session() as s:
@@ -1475,7 +1684,7 @@ class Engine:
                 assert participant is not None
                 if not participant.ai_consent:
                     raise ApiError(403, "ai_opt_out", "You chose to work without the AI tutor")
-                if provider is None:
+                if self.pool is None:
                     raise ApiError(409, "ai_unavailable")
                 if pending_key in self._pending_tutor:
                     raise ApiError(409, "tutor_pending", "Still waiting on the previous reply")
@@ -1492,8 +1701,11 @@ class Engine:
                 tutor_used = sum(1 for t in turns if t.role == "tutor")
                 if tutor_used >= lesson.policy.max_tutor_turns:
                     raise ApiError(409, "turn_limit", "You've used all tutor turns this round")
-                if room.tokens_used >= self.settings.room_token_budget:
+                # Tutoring may never eat the tokens reserved for slide preparation.
+                reserve = self.pool.cfg.budget.synthesis_reserve_tokens
+                if room.tokens_used >= self.settings.room_token_budget - reserve:
                     raise ApiError(409, "budget_exhausted", "The class AI budget is used up")
+                mid = self._tutor_model(s, rnd, participant)
                 msg = self._clean(message, self.settings.max_message_chars)
                 has_student_turn = any(
                     t.request_id == request_id and t.role == "student" for t in turns
@@ -1577,22 +1789,31 @@ class Engine:
                 )
                 self._pending_tutor.add(pending_key)
 
-        started = time.monotonic()
-        out = None
-        usage = Usage(provider=provider.name, model="")
-        status = "ok"
+        recorded = switched = False
         try:
-            timeout = min(self.settings.ai_timeout_seconds, max(3.0, ctx.remaining_seconds + 5.0))
-            async with self.ai_sem:
-                out, usage = await asyncio.wait_for(
-                    provider.tutor(ctx, timeout=timeout), timeout=timeout + 0.5
-                )
-        except (ProviderError, ValidationError, TimeoutError) as exc:
-            status = getattr(exc, "status", "timeout")
-            log.warning("tutor failed for room=%s: %s", room_id, _describe(exc))
+            out, usage, status, latency = await self._call_tutor(mid, ctx)
+            if out is None:
+                alt = None
+                async with self.lock(room_id):
+                    with self.db.session() as s:
+                        failed_room = self._room(s, room_id)
+                        self._record_usage(s, failed_room, "tutor", usage, status, latency, mid)
+                        recorded = True
+                        rnd_obj = s.get(Round, round_id)
+                        p_obj = s.get(Participant, pid)
+                        a = s.scalar(
+                            select(ModelAssignment).where(
+                                ModelAssignment.round_id == round_id,
+                                ModelAssignment.participant_id == pid,
+                            )
+                        )
+                        if rnd_obj is not None and p_obj is not None and a is not None:
+                            alt = self._switch_model(s, rnd_obj, p_obj, a, status)
+                if alt is not None:
+                    mid, switched, recorded = alt, True, False
+                    out, usage, status, latency = await self._call_tutor(mid, ctx)
         finally:
             self._pending_tutor.discard(pending_key)
-        latency = int((time.monotonic() - started) * 1000)
 
         degraded = False
         async with self.lock(room_id):
@@ -1600,7 +1821,8 @@ class Engine:
                 room_obj = s.get(Room, room_id)
                 if room_obj is None:
                     raise ApiError(404, "room_not_found")
-                self._record_usage(s, room_obj, "tutor", usage, status, latency)
+                if not recorded:
+                    self._record_usage(s, room_obj, "tutor", usage, status, latency, mid)
                 if out is not None:
                     turn = DialogueTurn(
                         round_id=round_id,
@@ -1611,6 +1833,7 @@ class Engine:
                         mode=out.mode,
                         readiness=out.readiness,
                         model=usage.model,
+                        pool_model=mid,
                         created_at=self.clock(),
                         scaffold_level=ctx.scaffold_level,
                         strategy_id=ctx.strategy,
@@ -1624,9 +1847,13 @@ class Engine:
                         request_id=request_id,
                         created_at=self.clock(),
                     )
-                    if not room_obj.degraded:
-                        room_obj.degraded = "Some tutor requests failed"
-                        degraded = True
+                if (out is None or switched) and not room_obj.degraded:
+                    room_obj.degraded = (
+                        "Some tutor requests failed"
+                        if out is None
+                        else "A tutor model failed; affected learners were moved to another"
+                    )
+                    degraded = True
                 s.add(turn)
                 s.flush()
                 result = _turn(turn)

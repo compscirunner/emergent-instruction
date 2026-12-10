@@ -18,9 +18,9 @@ from typing import Any
 
 from app.config import Settings
 from app.domain.lesson import Lesson, load_lesson_yaml
-from app.main import make_provider
 from app.providers.base import Provider
 from app.providers.fake import FakeProvider
+from app.services.pool import ModelPool
 from simulation.clients import ActorLog, VirtualFacilitator, VirtualParticipant
 from simulation.harness import REPO, AppUnderTest
 from simulation.observer import observe
@@ -97,9 +97,9 @@ def real_provider() -> Provider:
     settings = Settings()
     if settings.provider != "openai":
         raise ValueError("set EI_PROVIDER=openai, EI_AI_BASE_URL and EI_TUTOR/CURATOR_MODEL")
-    p = make_provider(settings)
-    assert p is not None
-    return p
+    pool = ModelPool.load(settings)
+    assert pool is not None and pool.legacy
+    return pool.get("default")
 
 
 async def run_scenario(

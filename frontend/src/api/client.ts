@@ -1,4 +1,11 @@
-import type { CommandType, Disposition, ServerInfo, Snapshot, LearnerMove } from "./types";
+import type {
+  AiScope,
+  CommandType,
+  Disposition,
+  LearnerMove,
+  ServerInfo,
+  Snapshot,
+} from "./types";
 
 export class ApiError extends Error {
   constructor(
@@ -41,8 +48,12 @@ async function request<T>(
   return data as T;
 }
 
+// crypto.randomUUID exists only in secure contexts (HTTPS or localhost); a classroom
+// server is usually plain http://<laptop-ip>, where it is undefined. getRandomValues
+// works everywhere: 16 random bytes as 32 hex characters, the same shape as before.
 export function newId(): string {
-  return crypto.randomUUID().replace(/-/g, "");
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 export interface CreatedRoom {
@@ -86,6 +97,7 @@ export const api = {
     aiConsent: boolean,
     shareConsent: boolean,
     aggregateConsent = true,
+    aiScope: AiScope = "any",
   ) =>
     request<Joined>("POST", "/api/join", {
       body: {
@@ -94,6 +106,7 @@ export const api = {
         ai_consent: aiConsent,
         share_consent: shareConsent,
         aggregate_consent: aggregateConsent,
+        ai_scope: aiScope,
       },
     }),
   facilitatorParticipant: (roomId: string, token: string) =>

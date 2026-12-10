@@ -127,8 +127,13 @@ _LADDER_REPLY = {
 class FakeProvider:
     name = "fake"
 
-    def __init__(self, latency: float = 0.0) -> None:
+    def __init__(self, latency: float = 0.0, label: str | None = None) -> None:
         self.latency = latency
+        # A pool of fakes stands in for distinct models in tests; usage names the entry.
+        self.label = label
+
+    def _model(self, role: str) -> str:
+        return f"fake-{self.label}" if self.label else f"fake-{role}"
 
     async def aclose(self) -> None:
         return None
@@ -225,7 +230,7 @@ class FakeProvider:
         tokens = len(ctx.original_answer.split()) + sum(len(t.text.split()) for t in ctx.dialogue)
         return out, Usage(
             provider="fake",
-            model="fake-tutor",
+            model=self._model("tutor"),
             prompt_tokens=tokens,
             completion_tokens=len(out.message.split()),
         )
@@ -238,7 +243,7 @@ class FakeProvider:
         tokens = sum(len(a.text.split()) for a in inp.answers) + 50 * len(inp.concepts)
         return out, Usage(
             provider="fake",
-            model="fake-assessor",
+            model=self._model("assessor"),
             prompt_tokens=tokens,
             completion_tokens=30 * len(inp.answers),
         )
@@ -390,7 +395,10 @@ class FakeProvider:
         )
         tokens = sum(len(r.final.split()) + len(r.initial.split()) for r in inp.responses)
         return out, Usage(
-            provider="fake", model="fake-curator", prompt_tokens=tokens, completion_tokens=200
+            provider="fake",
+            model=self._model("curator"),
+            prompt_tokens=tokens,
+            completion_tokens=200,
         )
 
 

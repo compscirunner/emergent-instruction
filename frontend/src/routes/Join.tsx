@@ -14,6 +14,7 @@ export function Join() {
   const [ai, setAi] = useState(true);
   const [share, setShare] = useState(true);
   const [aggregate, setAggregate] = useState(true);
+  const [localOnly, setLocalOnly] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
 
@@ -26,7 +27,14 @@ export function Join() {
     setBusy(true);
     setError(null);
     try {
-      const r = await api.join(code.trim().toUpperCase(), alias.trim(), ai, share, aggregate);
+      const r = await api.join(
+        code.trim().toUpperCase(),
+        alias.trim(),
+        ai,
+        share,
+        aggregate,
+        localOnly ? "local" : "any",
+      );
       saveParticipant(r.room_id, r.token);
       nav(`/s/${r.room_id}`);
     } catch (err) {
@@ -67,7 +75,27 @@ export function Join() {
           <legend>How your answers are used</legend>
           {info?.ai_enabled ? (
             <>
-              <p className="notice">{info.ai_data_notice}</p>
+              {info.ai_destinations.length > 1 ? (
+                <div className="notice">
+                  <p>Your answers and tutor messages may be processed by:</p>
+                  <ul className="destinations">
+                    {info.ai_destinations.map((d) => (
+                      <li key={d.disclosure}>
+                        <strong>{d.destination === "local" ? "Local" : "Cloud"}:</strong>{" "}
+                        {d.disclosure}
+                      </li>
+                    ))}
+                  </ul>
+                  {info.single_model ? null : (
+                    <p>
+                      Different people may get different AI models, and they vary in ability.
+                      Which one you get is random and won't be shown.
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <p className="notice">{info.ai_data_notice}</p>
+              )}
               <label className="check">
                 <input type="checkbox" checked={ai} onChange={(e) => setAi(e.target.checked)} />
                 <span>
@@ -76,6 +104,18 @@ export function Join() {
                   instead.
                 </span>
               </label>
+              {info.local_only_available && ai ? (
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={localOnly}
+                    onChange={(e) => setLocalOnly(e.target.checked)}
+                  />
+                  <span>
+                    <strong>Local models only.</strong> Never send my text to a cloud AI service.
+                  </span>
+                </label>
+              ) : null}
             </>
           ) : (
             <p className="notice">AI features are off for this class.</p>

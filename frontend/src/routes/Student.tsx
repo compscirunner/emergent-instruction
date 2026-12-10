@@ -203,6 +203,9 @@ function Dialogue({ ctx, paused }: { ctx: Ctx; paused: boolean }) {
 
       {round.tutor_available ? (
         <>
+          {round.assistant_name ? (
+            <p className="assistant-name">Talking with {round.assistant_name}</p>
+          ) : null}
           <div className="chat" aria-live="polite">
             {round.dialogue.map((t, i) => (
               <div key={i} className={`bubble from-${t.role}`}>
@@ -265,6 +268,7 @@ function Dialogue({ ctx, paused }: { ctx: Ctx; paused: boolean }) {
       ) : (
         <div className="reflect">
           <h2>Reflect on your own</h2>
+          {round.ai_note ? <p className="hint">{round.ai_note}</p> : null}
           <ul>
             {(round.reflection_prompts.length
               ? round.reflection_prompts

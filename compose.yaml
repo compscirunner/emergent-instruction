@@ -1,15 +1,56 @@
 services:
   app:
-    build: .
+    build:
+      context: .
+      args:
+        GIT_SHA: ${GIT_SHA:-dev}
     ports:
       - "8000:8000"
     env_file:
       - path: .env
         required: false
+    environment:
+      # Trust X-Forwarded-For from these addresses so rate limits see each participant's IP.
+      # Set FORWARDED_ALLOW_IPS=* in .env when a tunnel is on (the tunnel container's address
+      # changes); the default trusts only the container itself.
+      - FORWARDED_ALLOW_IPS=${FORWARDED_ALLOW_IPS:-127.0.0.1}
     volumes:
       - data:/app/data
+      # Model pool files (CR-002): set EI_MODEL_POOL_FILE=/app/deploy/<file>.yaml in .env.
+      # Read-only; API keys stay in .env, never in these files.
+      - ./deploy:/app/deploy:ro
     restart: unless-stopped
     stop_grace_period: 15s
+
+  # --- Optional public HTTPS via Cloudflare Tunnel (no ports opened on the router) ----------
+  # Turn one on with COMPOSE_PROFILES in .env, then `docker compose up -d` as usual.
+  # Anyone with the address can reach the app: set EI_INSTRUCTOR_KEY first.
+
+  # COMPOSE_PROFILES=quick-tunnel   No account needed. Random https://<words>.trycloudflare.com
+  # address, new on every restart; print it with deploy/tunnel-url.sh. For demos.
+  quick-tunnel:
+    image: cloudflare/cloudflared:2026.12.0
+    profiles: ["quick-tunnel"]
+    command: tunnel --no-autoupdate --url http://app:8000
+    depends_on:
+      app:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # COMPOSE_PROFILES=tunnel   Your own domain. Create a tunnel in the Cloudflare dashboard
+  # (Zero Trust > Networks > Tunnels > Create > Cloudflared), add a public hostname such as
+  # class.example.org with service http://app:8000, and put its token in .env as
+  # CLOUDFLARE_TUNNEL_TOKEN=... (it is a secret: .env only).
+  tunnel:
+    image: cloudflare/cloudflared:2026.12.0
+    profiles: ["tunnel"]
+    command: tunnel --no-autoupdate run
+    environment:
+      - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      app:
+        condition: service_healthy
+    restart: unless-stopped
 
 volumes:
   data:

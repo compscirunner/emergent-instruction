@@ -388,7 +388,7 @@ With either, also set `FORWARDED_ALLOW_IPS=*` so rate limits see each participan
 
 ### Deploying every push automatically
 
-On a server that runs the Docker setup from a `git clone` of this repo, `deploy/install-auto-update.sh` installs a systemd timer that checks GitHub every 2 minutes. When `main` has a new commit whose CI passed, it fast-forwards, rebuilds, swaps the app over, and rolls back if the new build isn't healthy within two minutes. The server pulls, so it works behind NAT and needs no GitHub credentials. `GET /api/health` reports the commit that's live (`"build"`), and `journalctl -u emergent-auto-update` shows what happened. Follow another branch with `BRANCH=...` in `deploy/auto-update.conf`.
+On a server that runs the Docker setup from a `git clone` of this repo, `deploy/install-auto-update.sh` installs a systemd timer that checks GitHub every 2 minutes. When `main` has a new commit whose CI passed, it fast-forwards, rebuilds, swaps the app over, and rolls back if the new build isn't healthy within two minutes. The server pulls, so it works behind NAT and needs no GitHub credentials. `GET /api/health` reports the commit that's live (`"build"`), and `journalctl -u emergent-auto-update` shows what happened. Follow another branch with `BRANCH=...` in `deploy/auto-update.conf`. The build runs on the server itself: on a 4-core ARM board with 2 GB of RAM it takes about two minutes and peaks around 650 MB.
 
 No group handy? Fill a room with simulated participants:
 
